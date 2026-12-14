@@ -1,49 +1,118 @@
 import re
+import unicodedata
+from collections import Counter
 
 
+# English stop words only.
+# These are not applied to Indian-language words.
 STOP_WORDS = {
     "the", "is", "a", "an", "and", "or", "to", "of",
     "in", "on", "for", "it", "this", "that", "are",
     "was", "with", "as", "by", "be", "from", "were",
     "has", "have", "had", "he", "she", "they", "them",
     "we", "you", "your", "their", "our", "but", "not",
-    "can", "will", "would", "could", "about", "into"
+    "can", "will", "would", "could", "about", "into",
+    "i", "am", "been", "being", "do", "does", "did",
+    "so", "if", "then", "than", "which", "who",
+    "what", "when", "where", "why", "how"
 }
 
 
 def _clean_text(text):
-    """Convert input into clean text safely."""
+    """Clean transcript text safely."""
     if not isinstance(text, str):
         return ""
+
+    text = re.sub(r"\s+", " ", text)
     return text.strip()
 
 
 def _sentences(text):
-    """Split transcript text into simple sentences."""
+    """Split English and Indian-language transcript sentences."""
     text = _clean_text(text)
 
     if not text:
         return []
 
-    return [
-        sentence.strip()
-        for sentence in re.split(r"(?<=[.!?])\s+", text)
-        if sentence.strip()
-    ]
+    raw_sentences = re.split(
+        r"(?<=[.!?।॥])\s*",
+        text
+    )
+
+    sentences = []
+    seen = set()
+
+    for sentence in raw_sentences:
+        sentence = sentence.strip()
+
+        if len(sentence) < 5:
+            continue
+
+        normalized = sentence.casefold()
+
+        if normalized not in seen:
+            seen.add(normalized)
+            sentences.append(sentence)
+
+    return sentences
+
+
+def _unicode_words(text):
+    """Extract complete words, including Unicode combining marks."""
+    words = []
+    current = []
+
+    for char in text:
+        category = unicodedata.category(char)
+
+        if category.startswith("L"):
+            current.append(char)
+
+        elif category.startswith("M") and current:
+            current.append(char)
+
+        else:
+            if current:
+                words.append("".join(current))
+                current = []
+
+    if current:
+        words.append("".join(current))
+
+    return words
 
 
 def _keywords(text):
-    """Extract useful words for basic study tools."""
-    words = re.findall(r"\b\w+\b", text.lower())
+    """Extract keywords from English and Indian-language scripts."""
+    words = _unicode_words(text.casefold())
 
     return [
         word for word in words
-        if len(word) > 2 and word not in STOP_WORDS
+        if len(word) > 2
+        and not (
+            word.isascii()
+            and word in STOP_WORDS
+        )
     ]
 
 
+def _sentence_score(sentence, frequencies):
+    """Calculate a simple keyword-frequency score."""
+    words = _keywords(sentence)
+
+    if not words:
+        return 0
+
+    score = sum(
+        frequencies.get(word, 0)
+        for word in words
+    )
+
+    return score / (len(words) ** 0.5)
+
+
 def generate_summary(text, max_sentences=5):
-    """Create a simple extractive summary from transcript sentences."""
+    """Generate an extractive summary from transcript sentences."""
     sentences = _sentences(text)
 
     if not sentences:
@@ -57,43 +126,87 @@ def generate_summary(text, max_sentences=5):
     if len(sentences) <= max_sentences:
         return " ".join(sentences)
 
-    frequencies = {}
-
-    for word in _keywords(text):
-        frequencies[word] = frequencies.get(word, 0) + 1
-
-    scored = []
-
-    for index, sentence in enumerate(sentences):
-        words = _keywords(sentence)
-        score = sum(frequencies.get(word, 0) for word in words)
-
-        # Prefer informative sentences without favoring long sentences too much.
-        if words:
-            score /= len(words) ** 0.5
-
-        scored.append((index, score, sentence))
-
-    chosen = sorted(
-        sorted(scored, key=lambda item: item[1], reverse=True)[:max_sentences],
-        key=lambda item: item[0]
+    frequencies = Counter(
+        _keywords(" ".join(sentences))
     )
 
-    return " ".join(item[2] for item in chosen)
+    scored_sentences = []
+
+    for index, sentence in enumerate(sentences):
+        score = _sentence_score(sentence, frequencies)
+
+        scored_sentences.append(
+            (score, index, sentence)
+        )
+
+    selected = sorted(
+        scored_sentences,
+        key=lambda item: item[0],
+        reverse=True
+    )[:max_sentences]
+
+    # Restore the original sentence order.
+    selected.sort(key=lambda item: item[1])
+
+    return " ".join(
+        item[2] for item in selected
+    )
 
 
 def generate_notes(text):
-    """Create simple bullet-point notes from transcript sentences."""
+    """Generate notes from transcript sentences."""
     sentences = _sentences(text)
 
     if not sentences:
         return ["No transcript text available."]
 
-    return [f"- {sentence}" for sentence in sentences]
+    return [
+        f"- {sentence}"
+        for sentence in sentences
+    ]
+
+
+def _create_question(sentence):
+    """Create a fill-in-the-blank question using Unicode words."""
+    words = _unicode_words(sentence)
+
+    if len(words) < 3:
+        return None
+
+    keywords = [
+        word for word in words
+        if len(word) > 2
+        and not (
+            word.isascii()
+            and word.casefold() in STOP_WORDS
+        )
+    ]
+
+    if not keywords:
+        return None
+
+    answer = max(keywords, key=len)
+
+    # Replace only the first occurrence of the answer.
+    position = sentence.find(answer)
+
+    if position == -1:
+        return None
+
+    question_text = (
+        sentence[:position]
+        + "________"
+        + sentence[position + len(answer):]
+    )
+
+    return {
+        "question": question_text,
+        "answer": answer
+    }
 
 
 def generate_flashcards(text, max_cards=10):
-    """Create basic revision flashcards from transcript sentences."""
+    """Generate basic fill-in-the-blank flashcards."""
     sentences = _sentences(text)
     cards = []
 
@@ -103,33 +216,10 @@ def generate_flashcards(text, max_cards=10):
         max_cards = 10
 
     for sentence in sentences:
-        words = re.findall(r"\b[A-Za-z][A-Za-z'-]*\b", sentence)
+        card = _create_question(sentence)
 
-        if len(words) < 5:
-            continue
-
-        keywords = [
-            word for word in words
-            if len(word) > 4 and word.lower() not in STOP_WORDS
-        ]
-
-        if not keywords:
-            continue
-
-        answer = max(keywords, key=len)
-
-        question_text = re.sub(
-            rf"\b{re.escape(answer)}\b",
-            "________",
-            sentence,
-            count=1,
-            flags=re.IGNORECASE
-        )
-
-        cards.append({
-            "question": question_text,
-            "answer": answer
-        })
+        if card:
+            cards.append(card)
 
         if len(cards) >= max_cards:
             break
@@ -138,7 +228,7 @@ def generate_flashcards(text, max_cards=10):
 
 
 def generate_quiz(text, max_questions=5):
-    """Create fill-in-the-blank questions from transcript sentences."""
+    """Generate basic fill-in-the-blank quiz questions."""
     sentences = _sentences(text)
     questions = []
 
@@ -148,33 +238,10 @@ def generate_quiz(text, max_questions=5):
         max_questions = 5
 
     for sentence in sentences:
-        words = re.findall(r"\b[A-Za-z][A-Za-z'-]*\b", sentence)
+        question = _create_question(sentence)
 
-        if len(words) < 5:
-            continue
-
-        keywords = [
-            word for word in words
-            if len(word) > 4 and word.lower() not in STOP_WORDS
-        ]
-
-        if not keywords:
-            continue
-
-        answer = max(keywords, key=len)
-
-        question_text = re.sub(
-            rf"\b{re.escape(answer)}\b",
-            "________",
-            sentence,
-            count=1,
-            flags=re.IGNORECASE
-        )
-
-        questions.append({
-            "question": question_text,
-            "answer": answer
-        })
+        if question:
+            questions.append(question)
 
         if len(questions) >= max_questions:
             break

@@ -28,3 +28,30 @@ def test_search_returns_relevant_segments():
 def test_empty_query_returns_no_results():
     search_index = build_search_index([])
     assert search_segments("", search_index) == []
+
+
+def test_unrelated_query_returns_low_relevance():
+    segments = [
+        {
+            "start": 0.0,
+            "end": 10.0,
+            "text": "The three stages of writing are planning, writing and editing."
+        },
+        {
+            "start": 11.0,
+            "end": 20.0,
+            "text": "Planning helps organize ideas before writing."
+        },
+    ]
+
+    search_index = build_search_index(segments)
+
+    results = search_segments(
+        "How does photosynthesis work in plants?",
+        search_index
+    )
+
+    assert isinstance(results, list)
+
+    if results:
+        assert results[0]["score"] < 0.75

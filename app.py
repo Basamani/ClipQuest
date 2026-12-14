@@ -1,4 +1,6 @@
+import html
 import json
+import re
 from pathlib import Path
 
 import streamlit as st
@@ -6,10 +8,15 @@ import streamlit as st
 from modules.database import (
     initialize_database,
     save_media,
-    get_all_media,
+    get_media_list,
+    get_media_by_id,
     delete_media,
 )
-from modules.media_handler import save_uploaded_file, validate_media_url
+from modules.media_handler import (
+    save_uploaded_file,
+    validate_media_url,
+    download_media_from_url,
+)
 from modules.transcription import transcribe_media
 from modules.chaptering import create_chapters, format_timestamp
 from modules.search_engine import build_search_index, search_segments
@@ -20,333 +27,1563 @@ from modules.study_tools import (
     generate_flashcards,
 )
 
-st.set_page_config(page_title="ClipQuest", page_icon="🎬", layout="wide")
-initialize_database()
 
+# =========================================================
+# PAGE CONFIGURATION
+# =========================================================
+
+st.set_page_config(
+    page_title="ClipQuest | Media Intelligence Workspace",
+    page_icon="🎬",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+
+@st.cache_resource(show_spinner=False)
+def init_db_once():
+    initialize_database()
+    return True
+
+
+init_db_once()
+
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".mpeg"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
+
+
+# =========================================================
+# SESSION STATE
+# =========================================================
+
+DEFAULTS = {
+    "page": "landing",
+    "dashboard_page": "Home",
+    "logged_in": False,
+    "demo_email": "",
+    "demo_password": "",
+    "demo_name": "",
+    "search_results": [],
+    "search_status": "",
+    "segment_view": None,
+    "search_indexes": {},
+    "library": [],
+    "stats": {},
+    "generated_output": None,
+}
+
+for key, value in DEFAULTS.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
+
+
+# =========================================================
+# NAVIGATION
+# =========================================================
+
+def go_to(destination):
+    st.session_state.page = destination
+
+
+def open_dashboard(section="Home"):
+    st.session_state.dashboard_page = section
+    st.session_state.page = "dashboard"
+
+
+def logout():
+    st.session_state.logged_in = False
+    st.session_state.demo_email = ""
+    st.session_state.demo_password = ""
+    st.session_state.demo_name = ""
+    st.session_state.search_results = []
+    st.session_state.search_status = ""
+    st.session_state.segment_view = None
+    st.session_state.generated_output = None
+    st.session_state.page = "landing"
+
+
+def exit_app():
+    st.session_state.logged_in = False
+    st.session_state.search_results = []
+    st.session_state.search_status = ""
+    st.session_state.segment_view = None
+    st.session_state.page = "goodbye"
+
+
+# =========================================================
+# HTML HELPERS
+# =========================================================
+
+@st.cache_data(show_spinner=False, max_entries=256)
+def clean_html(markup):
+    return re.sub(r"\n\s*", "", markup.strip())
+
+
+def render_html(markup):
+    st.markdown(clean_html(markup), unsafe_allow_html=True)
+
+
+def safe_json_list(value):
+    try:
+        result = json.loads(value or "[]")
+        return result if isinstance(result, list) else []
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
+def section_heading(eyebrow, title, description, icon="✦"):
+    render_html(f"""
+    <div class="section-heading">
+      <div class="section-eyebrow"><span>{icon}</span>{html.escape(eyebrow)}</div>
+      <div class="section-title">{title}</div>
+      <div class="section-description">{description}</div>
+    </div>
+    """)
+
+
+def mini_label(text):
+    render_html(f'<div class="mini-label">{html.escape(text)}</div>')
+
+
+# =========================================================
+# COMPLETE VISUAL REDESIGN — NAVY / GLASS / EDITORIAL LAYOUT
+# =========================================================
+
+APP_CSS = """
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
+
+:root {
+  --bg: #050b17;
+  --panel: rgba(12, 27, 49, .78);
+  --panel-strong: rgba(15, 35, 62, .94);
+  --line: rgba(139, 190, 232, .17);
+  --blue: #4f8cff;
+  --cyan: #55d6ef;
+  --white: #f4f8ff;
+  --muted: #9db0c8;
+}
+
+html, body, [class*="css"], .stApp {
+  font-family: 'DM Sans', sans-serif;
+}
+.stApp {
+  color: var(--white);
+  background:
+    radial-gradient(ellipse at 14% 0%, rgba(36, 104, 190, .19), transparent 34%),
+    radial-gradient(ellipse at 90% 22%, rgba(16, 166, 194, .10), transparent 28%),
+    radial-gradient(ellipse at 55% 100%, rgba(31, 74, 143, .16), transparent 36%),
+    linear-gradient(145deg, #040916 0%, #08162a 48%, #050d1b 100%);
+}
+.block-container {
+  max-width: 1380px;
+  padding: 1.55rem 2.2rem 3rem;
+}
+header[data-testid="stHeader"] { background: transparent; }
+footer { visibility: hidden; }
+[data-testid="stToolbar"], [data-testid="stAppDeployButton"],
+.stDeployButton, #MainMenu { display: none !important; }
+
+h1, h2, h3, h4 { font-family: 'Manrope', sans-serif !important; color: var(--white) !important; }
+p, label, .stMarkdown { color: #d7e3f2; }
+small, [data-testid="stCaptionContainer"] { color: var(--muted) !important; }
+
+/* Brand */
+.brand-lockup { display:flex; align-items:center; gap:12px; padding:7px 0 20px; }
+.brand-symbol {
+  width:43px; height:43px; display:grid; place-items:center; border-radius:15px;
+  color:white; font-size:19px; font-weight:900;
+  background:linear-gradient(145deg,#56d8ef,#3978fa 70%);
+  box-shadow:0 10px 28px rgba(40,124,238,.30);
+}
+.brand-name { font:800 24px 'Manrope',sans-serif; letter-spacing:-1px; color:#f7fbff; }
+.brand-sub { color:#829bb8; font-size:10px; letter-spacing:2px; text-transform:uppercase; margin-top:1px; }
+
+/* Landing */
+.landing-shell { padding:26px 0 10px; }
+.landing-kicker {
+  display:inline-flex; align-items:center; gap:9px; padding:8px 13px;
+  border:1px solid rgba(91,190,239,.26); border-radius:30px;
+  background:rgba(20,60,96,.34); color:#9fe8ff; font-size:12px; font-weight:700;
+  letter-spacing:.7px; text-transform:uppercase;
+}
+.kicker-dot { width:7px; height:7px; border-radius:50%; background:#53d7ec; box-shadow:0 0 12px #53d7ec; }
+.landing-title {
+  font:800 clamp(45px,6.3vw,82px)/1.02 'Manrope',sans-serif;
+  letter-spacing:-4px; color:#f7fbff; margin:25px 0 20px;
+}
+.landing-title em { color:#62d8f0; font-style:normal; }
+.landing-copy { max-width:550px; color:#aebfd3; font-size:17px; line-height:1.8; }
+.landing-proof { display:flex; flex-wrap:wrap; gap:20px; margin-top:28px; color:#9db5cf; font-size:12px; }
+.landing-proof span { display:flex; align-items:center; gap:7px; }
+.landing-proof b { color:#62d8f0; font-size:15px; }
+.product-stage {
+  position:relative; min-height:490px; display:flex; align-items:center; justify-content:center;
+}
+.stage-glow {
+  position:absolute; width:380px; height:380px; border-radius:50%;
+  background:rgba(26,125,218,.17); filter:blur(65px);
+}
+.product-window {
+  z-index:1; width:min(100%,520px); padding:17px; border-radius:28px;
+  background:linear-gradient(145deg,rgba(28,58,91,.82),rgba(7,19,37,.94));
+  border:1px solid rgba(126,196,239,.28);
+  box-shadow:0 35px 100px rgba(0,0,0,.42), inset 0 1px rgba(255,255,255,.08);
+  transform:rotate(1.3deg);
+}
+.window-bar { display:flex; align-items:center; justify-content:space-between; padding:2px 3px 15px; }
+.window-dots { display:flex; gap:6px; }
+.window-dots i { width:8px; height:8px; border-radius:50%; background:#4c8dc1; }
+.window-status { color:#7fe0ee; font-size:10px; letter-spacing:1.5px; text-transform:uppercase; }
+.preview-video {
+  height:205px; border-radius:19px; display:grid; place-items:center;
+  background:
+    linear-gradient(135deg,rgba(8,28,52,.1),rgba(4,14,29,.45)),
+    radial-gradient(circle at 50% 48%,rgba(64,177,230,.30),transparent 30%),
+    linear-gradient(135deg,#1c4770,#0b1c34 65%,#102b4a);
+  border:1px solid rgba(123,195,237,.18);
+}
+.preview-play {
+  width:67px; height:67px; display:grid; place-items:center; padding-left:4px;
+  border-radius:50%; color:white; font-size:23px;
+  background:linear-gradient(145deg,#58d7ec,#3478f5);
+  box-shadow:0 0 0 12px rgba(72,173,231,.10),0 12px 35px rgba(34,114,230,.42);
+}
+.preview-info { display:flex; justify-content:space-between; gap:12px; margin:15px 2px 9px; }
+.preview-info strong { color:#f4f9ff; font-size:13px; }
+.preview-info span { color:#8faac5; font-size:11px; }
+.preview-track { height:5px; background:#1b3857; border-radius:10px; overflow:hidden; }
+.preview-track i { display:block; width:64%; height:100%; background:linear-gradient(90deg,#3978fa,#5bd7eb); border-radius:10px; }
+.preview-search {
+  margin-top:15px; padding:13px 14px; border-radius:13px;
+  background:rgba(3,14,28,.65); border:1px solid rgba(128,186,225,.15);
+  color:#a9bfd4; font-size:12px;
+}
+.preview-search b { color:#63d9ed; margin-right:8px; }
+.floating-chip {
+  position:absolute; z-index:2; padding:12px 15px; border-radius:14px;
+  background:rgba(14,38,65,.91); border:1px solid rgba(104,191,231,.27);
+  box-shadow:0 15px 35px rgba(0,0,0,.25); color:#dff6ff; font-size:12px;
+}
+.chip-one { top:65px; right:-2px; }
+.chip-two { bottom:65px; left:-10px; }
+.landing-bottom { margin-top:35px; padding:23px 0 5px; border-top:1px solid rgba(133,180,220,.13); }
+.landing-bottom-title { color:#f1f7ff; font:700 13px 'Manrope'; margin-bottom:7px; }
+.landing-bottom-copy { color:#8fa7c1; font-size:12px; line-height:1.6; }
+
+/* Common page composition */
+.page-topline { display:flex; align-items:center; justify-content:space-between; gap:15px; margin:4px 0 23px; }
+.breadcrumb { color:#829bb7; font-size:12px; letter-spacing:.4px; }
+.section-heading { margin:7px 0 24px; }
+.section-eyebrow { display:flex; align-items:center; gap:8px; color:#65d7ee; font-size:11px; font-weight:800; letter-spacing:1.8px; text-transform:uppercase; margin-bottom:9px; }
+.section-title { color:#f4f8ff; font:800 clamp(27px,3vw,38px)/1.16 'Manrope',sans-serif; letter-spacing:-1.2px; }
+.section-description { color:#9fb3ca; font-size:14px; line-height:1.65; margin-top:9px; max-width:760px; }
+.mini-label { color:#6dd9ee; font-size:10px; font-weight:800; letter-spacing:1.6px; text-transform:uppercase; margin:4px 0 11px; }
+.panel {
+  background:linear-gradient(145deg,rgba(17,40,67,.88),rgba(8,22,41,.88));
+  border:1px solid rgba(131,187,226,.17); border-radius:22px;
+  padding:22px; box-shadow:0 18px 48px rgba(0,0,0,.15),inset 0 1px rgba(255,255,255,.035);
+}
+.panel-soft {
+  background:rgba(11,29,51,.65); border:1px solid rgba(128,185,225,.14);
+  border-radius:18px; padding:17px;
+}
+.panel-kicker { color:#68d8ed; font-size:10px; font-weight:800; letter-spacing:1.5px; text-transform:uppercase; }
+.panel-title { color:#f5f9ff; font:750 18px 'Manrope'; margin:6px 0; }
+.panel-copy { color:#9fb3c9; font-size:12px; line-height:1.65; }
+.metric-card {
+  min-height:137px; padding:19px; border-radius:19px; position:relative; overflow:hidden;
+  background:linear-gradient(145deg,rgba(20,49,81,.92),rgba(8,24,44,.95));
+  border:1px solid rgba(119,184,229,.18);
+}
+.metric-card:after { content:''; position:absolute; width:100px; height:100px; right:-38px; top:-38px; border-radius:50%; background:rgba(68,164,225,.11); }
+.metric-icon { font-size:20px; margin-bottom:13px; }
+.metric-value { color:#f5fbff; font:800 28px 'Manrope'; }
+.metric-label { color:#91a9c3; font-size:11px; margin-top:4px; }
+.action-tile {
+  min-height:155px; padding:18px; border-radius:18px;
+  background:linear-gradient(145deg,rgba(19,44,72,.84),rgba(8,23,42,.9));
+  border:1px solid rgba(123,181,222,.16);
+}
+.action-icon { font-size:24px; margin-bottom:15px; }
+.action-title { color:#f5f9ff; font:750 14px 'Manrope'; }
+.action-copy { color:#94abc3; font-size:11px; line-height:1.55; margin-top:6px; }
+
+/* Auth and welcome */
+.auth-wrap { max-width:590px; margin:22px auto 0; }
+.auth-top-art {
+  height:95px; border-radius:18px; margin-bottom:21px;
+  background:radial-gradient(circle at 50% 100%,rgba(70,184,230,.28),transparent 48%),linear-gradient(120deg,#14385d,#0a1a31);
+  border:1px solid rgba(119,188,229,.16); display:grid; place-items:center;
+  color:#7be3f0; font-size:30px;
+}
+.center-copy { text-align:center; }
+.center-copy h1 { font:800 30px 'Manrope'; letter-spacing:-1px; margin-bottom:5px; }
+.center-copy p { color:#9db2c9; font-size:13px; }
+.auth-note { text-align:center; color:#7f98b4; font-size:11px; line-height:1.6; margin-top:14px; }
+.welcome-banner {
+  text-align:center; padding:45px 20px 30px; border-radius:28px;
+  background:radial-gradient(ellipse at 50% 0%,rgba(41,137,209,.2),transparent 60%),rgba(11,28,49,.48);
+  border:1px solid rgba(130,190,230,.16);
+}
+.welcome-star { font-size:54px; color:#65d9ee; margin-bottom:14px; }
+.welcome-title { color:#f6fbff; font:800 clamp(32px,5vw,48px) 'Manrope'; letter-spacing:-1.8px; }
+.welcome-title em { color:#69d9ed; font-style:normal; }
+.welcome-sub { color:#9db2c9; font-size:15px; margin-top:9px; }
+.welcome-feature {
+  text-align:left; padding:17px; border-radius:16px; background:rgba(12,33,57,.78);
+  border:1px solid rgba(117,184,226,.16);
+}
+.welcome-feature strong { display:block; color:#edf8ff; font-size:13px; margin:8px 0 3px; }
+.welcome-feature span { color:#91a9c2; font-size:11px; }
+
+/* Sidebar */
+section[data-testid="stSidebar"] {
+  background:linear-gradient(180deg,#071326 0%,#0a1d34 56%,#071426 100%);
+  border-right:1px solid rgba(130,184,224,.15);
+}
+section[data-testid="stSidebar"] > div { padding:1.2rem .9rem; }
+.profile-card {
+  display:flex; align-items:center; gap:11px; padding:13px; margin:5px 0 21px;
+  background:rgba(23,49,77,.67); border:1px solid rgba(130,187,226,.16); border-radius:16px;
+}
+.avatar {
+  width:39px; height:39px; flex:none; display:grid; place-items:center; border-radius:13px;
+  color:white; font-weight:800; background:linear-gradient(145deg,#59d8ed,#3978f5);
+}
+.profile-name { color:#f3f8ff; font-size:13px; font-weight:750; }
+.profile-email { color:#8ea8c3; font-size:10px; overflow-wrap:anywhere; }
+.sidebar-caption { color:#718ba8; font-size:10px; letter-spacing:1.5px; text-transform:uppercase; margin:10px 8px; }
+
+/* Buttons and inputs */
+.stButton > button {
+  min-height:43px; border-radius:12px; color:#eaf5ff;
+  border:1px solid rgba(118,180,222,.22);
+  background:linear-gradient(145deg,rgba(24,52,83,.94),rgba(11,29,51,.96));
+  font-weight:700; transition:all .18s ease;
+}
+.stButton > button:hover {
+  color:white; border-color:rgba(88,204,239,.7);
+  background:linear-gradient(145deg,rgba(32,76,116,.98),rgba(13,44,70,.98));
+  box-shadow:0 8px 25px rgba(23,130,198,.15); transform:translateY(-1px);
+}
+.st-key-landing_get_started button, .st-key-enter_clipquest button,
+.st-key-signin_submit button, .st-key-signup_submit button,
+.st-key-process_media button, .st-key-deep_search_button button,
+.st-key-study_generate button, .st-key-check_media_link button {
+  color:white !important; border:1px solid rgba(100,218,239,.36) !important;
+  background:linear-gradient(110deg,#326ff0,#087f9f) !important;
+  box-shadow:0 9px 27px rgba(37,110,221,.22) !important;
+}
+.st-key-landing_get_started button, .st-key-enter_clipquest button { border-radius:30px !important; min-height:49px; padding:0 25px; }
+.st-key-dashboard_logout button, .st-key-sidebar_exit button, .st-key-dashboard_exit button {
+  border-color:rgba(236,116,126,.24) !important; background:rgba(112,35,49,.26) !important;
+}
+.stTextInput input, .stTextArea textarea, .stNumberInput input {
+  background:rgba(4,16,31,.83) !important; color:#f3f8ff !important;
+  border:1px solid rgba(121,180,222,.23) !important; border-radius:12px !important;
+}
+.stSelectbox div[data-baseweb="select"] > div {
+  background:rgba(4,16,31,.83) !important; color:#f3f8ff !important;
+  border:1px solid rgba(121,180,222,.23) !important; border-radius:12px !important;
+}
+[data-testid="stFileUploaderDropzone"] {
+  border:1.5px dashed rgba(87,193,235,.48) !important; border-radius:18px !important;
+  background:linear-gradient(145deg,rgba(13,43,70,.74),rgba(7,22,40,.8)) !important;
+  padding:28px 16px !important;
+}
+[data-testid="stFileUploaderDropzone"] button {
+  border-radius:10px !important; background:rgba(48,112,190,.28) !important;
+  color:#eaf7ff !important; border:1px solid rgba(108,191,231,.24) !important;
+}
+div[data-testid="stAlert"] {
+  background:rgba(17,48,75,.78); border:1px solid rgba(112,185,225,.22);
+  border-radius:14px; color:#eaf5ff;
+}
+div[data-testid="stVerticalBlockBorderWrapper"] {
+  background:linear-gradient(145deg,rgba(17,40,67,.86),rgba(8,22,41,.90));
+  border:1px solid rgba(131,187,226,.17) !important; border-radius:20px !important;
+  box-shadow:0 15px 40px rgba(0,0,0,.14),inset 0 1px rgba(255,255,255,.035);
+}
+details[data-testid="stExpander"] {
+  background:rgba(11,29,51,.74); border:1px solid rgba(119,181,222,.16); border-radius:14px;
+}
+.stProgress > div > div > div > div { background:linear-gradient(90deg,#3478f5,#5bd9eb); }
+hr { border-color:rgba(126,179,219,.14) !important; }
+
+
+/* STRUCTURAL LAYOUT UPDATE — split authentication, onboarding journey, workspace grid */
+.auth-layout { display:grid; grid-template-columns:1.05fr .95fr; gap:26px; max-width:1040px; margin:24px auto 0; align-items:stretch; }
+.auth-story { min-height:530px; padding:38px; border-radius:28px; display:flex; flex-direction:column; justify-content:space-between; background:linear-gradient(145deg,#102f55,#09182e 72%); border:1px solid rgba(113,190,235,.2); position:relative; overflow:hidden; }
+.auth-story:after { content:''; position:absolute; width:300px; height:300px; border-radius:50%; right:-100px; bottom:-100px; background:rgba(47,156,223,.18); filter:blur(8px); }
+.auth-story-kicker { color:#72ddec; font-size:11px; font-weight:800; letter-spacing:2px; text-transform:uppercase; }
+.auth-story-title { color:#f6fbff; font:800 clamp(34px,4vw,52px)/1.08 'Manrope'; letter-spacing:-2px; margin:22px 0 14px; }
+.auth-story-copy { color:#a9bfd6; font-size:14px; line-height:1.8; max-width:390px; }
+.auth-story-points { display:grid; gap:12px; margin-top:28px; position:relative; z-index:1; }
+.auth-story-point { display:flex; gap:12px; align-items:center; color:#d9eafa; font-size:13px; padding:12px 14px; background:rgba(4,18,35,.48); border:1px solid rgba(132,193,231,.14); border-radius:13px; }
+.auth-story-point b { color:#70dff0; font-size:17px; }
+.auth-form-panel { min-height:530px; padding:34px; border-radius:28px; background:rgba(10,25,45,.82); border:1px solid rgba(132,190,229,.19); box-shadow:0 24px 65px rgba(0,0,0,.22); }
+.auth-form-panel .auth-top-art { height:70px; margin-bottom:22px; }
+.auth-form-panel [data-testid="stTextInput"] { margin-bottom:10px; }
+.welcome-layout { display:grid; grid-template-columns:1.15fr .85fr; gap:22px; margin-top:24px; align-items:stretch; }
+.welcome-main { min-height:410px; padding:42px; border-radius:28px; display:flex; flex-direction:column; justify-content:center; background:radial-gradient(circle at 85% 15%,rgba(52,165,222,.24),transparent 32%),linear-gradient(135deg,#12365f,#09182f 75%); border:1px solid rgba(130,194,235,.2); }
+.welcome-main .welcome-title { font-size:clamp(35px,4vw,54px); line-height:1.1; }
+.welcome-side { padding:27px; border-radius:26px; background:rgba(10,26,46,.75); border:1px solid rgba(130,190,230,.17); }
+.welcome-step { display:grid; grid-template-columns:42px 1fr; gap:12px; padding:16px 0; border-bottom:1px solid rgba(130,190,230,.13); }
+.welcome-step:last-child { border-bottom:0; }
+.welcome-step-num { width:38px; height:38px; display:grid; place-items:center; border-radius:12px; background:rgba(60,143,211,.2); color:#7ce2ef; font-weight:800; }
+.welcome-step strong { display:block; color:#f1f8ff; font-size:13px; margin:1px 0 4px; }
+.welcome-step span { color:#91a9c2; font-size:11px; line-height:1.55; }
+.workspace-intro { display:grid; grid-template-columns:1.4fr .8fr; gap:22px; align-items:end; margin-bottom:25px; }
+.workspace-hero { padding:30px 32px; border-radius:25px; background:linear-gradient(120deg,#153e6b,#0a1b34 78%); border:1px solid rgba(124,191,235,.2); }
+.workspace-hero h2 { font:800 clamp(30px,3.2vw,42px)/1.1 'Manrope'; letter-spacing:-1.6px; margin:8px 0; }
+.workspace-hero p { color:#a9bfd6; max-width:630px; line-height:1.65; font-size:13px; }
+.workspace-aside { padding:22px; border-radius:22px; background:rgba(10,27,47,.78); border:1px solid rgba(124,191,235,.16); }
+.workspace-aside strong { color:#f4f9ff; display:block; font:750 18px 'Manrope'; margin:8px 0; }
+.workspace-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.workspace-card { min-height:170px; padding:23px; border-radius:21px; background:linear-gradient(145deg,rgba(20,49,81,.94),rgba(7,22,41,.96)); border:1px solid rgba(125,186,228,.19); display:flex; flex-direction:column; justify-content:space-between; }
+.workspace-card-top { display:flex; justify-content:space-between; align-items:flex-start; }
+.workspace-card-icon { width:46px; height:46px; display:grid; place-items:center; border-radius:14px; background:rgba(76,160,221,.18); color:#79deef; font-size:22px; }
+.workspace-card-tag { color:#79deef; font-size:9px; letter-spacing:1.4px; font-weight:800; }
+.workspace-card h3 { font:750 18px 'Manrope'; margin:15px 0 5px; }
+.workspace-card p { color:#9db3ca; font-size:12px; line-height:1.6; margin:0; }
+@media(max-width:850px){ .auth-layout,.welcome-layout,.workspace-intro {grid-template-columns:1fr;} .auth-story {min-height:300px;} .auth-form-panel {min-height:auto;} .workspace-grid {grid-template-columns:1fr;} }
+
+/* Search results and library */
+.result-card {
+  padding:20px; border-radius:20px; margin:12px 0;
+  background:linear-gradient(145deg,rgba(17,42,70,.88),rgba(8,22,40,.94));
+  border:1px solid rgba(126,185,226,.17);
+}
+.result-type {
+  display:inline-block; color:#79e0ef; background:rgba(20,132,164,.14);
+  border:1px solid rgba(75,198,224,.2); border-radius:8px; padding:4px 8px;
+  font-size:10px; font-weight:800; letter-spacing:.8px; text-transform:uppercase;
+}
+.result-title { color:#f4f9ff; font:750 16px 'Manrope'; margin:10px 0 5px; overflow-wrap:anywhere; }
+.result-time { color:#69d9ed; font:800 13px 'Manrope'; }
+.result-body { color:#c6d6e7; font-size:13px; line-height:1.7; margin-top:10px; }
+.result-meta { color:#819bb6; font-size:11px; margin-top:8px; }
+.score-pill {
+  display:inline-block; padding:5px 9px; margin:10px 6px 0 0; border-radius:8px;
+  color:#bfe9ff; background:rgba(43,113,196,.17); border:1px solid rgba(77,156,221,.22);
+  font-size:10px; font-weight:750;
+}
+.library-card {
+  padding:18px; border-radius:18px; height:100%;
+  background:linear-gradient(145deg,rgba(18,44,72,.9),rgba(8,22,40,.93));
+  border:1px solid rgba(123,183,224,.17);
+}
+.library-icon {
+  width:48px; height:48px; display:grid; place-items:center; border-radius:15px;
+  background:linear-gradient(145deg,rgba(67,142,226,.28),rgba(30,188,203,.14));
+  border:1px solid rgba(108,190,230,.2); font-size:22px; margin-bottom:13px;
+}
+.library-name { color:#f1f7ff; font:750 14px 'Manrope'; overflow-wrap:anywhere; }
+.library-meta { color:#8ea8c1; font-size:11px; margin:7px 0 13px; }
+.empty-state {
+  text-align:center; padding:38px 20px; border-radius:20px;
+  background:rgba(12,31,53,.62); border:1px dashed rgba(117,184,226,.25);
+}
+.empty-icon { font-size:34px; margin-bottom:10px; }
+.empty-title { color:#eff7ff; font:750 17px 'Manrope'; }
+.empty-copy { color:#91a9c2; font-size:12px; margin-top:7px; }
+
+/* Footer */
+.site-footer {
+  margin-top:38px; padding:22px 24px; border-radius:20px;
+  background:rgba(7,21,39,.78); border:1px solid rgba(120,178,218,.14);
+}
+.footer-grid { display:grid; grid-template-columns:1.2fr 1fr 1fr; gap:25px; }
+.footer-head { color:#eaf5ff; font:750 12px 'Manrope'; margin-bottom:8px; }
+.footer-text { color:#8fa7c0; font-size:11px; line-height:1.7; }
+.footer-bottom { border-top:1px solid rgba(125,179,219,.13); padding-top:13px; margin-top:18px; text-align:center; color:#718ba7; font-size:10px; }
+
+@media(max-width:850px) {
+  .block-container { padding:1rem 1rem 2rem; }
+  .landing-title { letter-spacing:-2px; }
+  .product-stage { min-height:350px; margin-top:15px; }
+  .chip-one { right:0; top:15px; }
+  .chip-two { left:0; bottom:10px; }
+  .footer-grid { grid-template-columns:1fr; gap:15px; }
+}
+"""
+
+PREMIUM_CSS = ""
+
+
+DARK_THEME_CSS = """
+/* Clean premium palette: warm white, charcoal and vivid violet */
+:root { --page:#f4f6fb; --ink:#20243a; --muted:#68718a; --primary:#6657e8; --primary2:#8a5cf6; --accent:#16a6a1; }
+.stApp { background:linear-gradient(135deg,#f5f7fc 0%,#eef1f9 55%,#f8f8fc 100%) !important; color:#20243a !important; }
+.block-container { max-width:1440px !important; padding-top:1.5rem !important; }
+h1,h2,h3,h4,p,label,.stMarkdown { color:#20243a; }
+[data-testid="stCaptionContainer"],small { color:#68718a !important; }
+
+/* Brand */
+.brand-name { color:#20243a !important; }
+.brand-sub { color:#7c8499 !important; }
+.brand-symbol { background:linear-gradient(135deg,#6657e8,#9b62f6) !important; box-shadow:0 8px 22px rgba(102,87,232,.25) !important; }
+
+/* Hero sections and content cards */
+.launch-hero { background:linear-gradient(120deg,#27264b 0%,#45418a 58%,#6956d9 100%) !important; border:1px solid rgba(255,255,255,.3) !important; box-shadow:0 22px 50px rgba(55,48,125,.18) !important; }
+.launch-headline { color:#fff !important; }
+.launch-description { color:#e7e7f7 !important; }
+.launch-kicker,.launch-benefits { color:#ecebff !important; }
+.launch-feature,.onboard-step,.auth-choice-card,.home-stat,.home-action-row,.home-recent-panel,.home-recent-empty {
+  background:#fff !important; border:1px solid #e1e5f0 !important; box-shadow:0 9px 26px rgba(35,43,78,.07) !important;
+}
+.launch-feature h3,.onboard-step strong,.auth-choice-card h2,.home-action-row strong,.home-recent-item strong { color:#20243a !important; }
+.launch-feature p,.onboard-step p,.auth-choice-card p,.auth-choice-heading p,.auth-choice-note,.home-action-row p,.home-recent-item small { color:#68718a !important; }
+.launch-feature-top,.onboard-step-top,.auth-choice-tag { color:#6657e8 !important; }
+.launch-feature-top b,.onboard-step-top b,.auth-choice-symbol,.home-stat-symbol,.home-action-icon,.home-recent-icon {
+  background:#f0edff !important; color:#6657e8 !important;
+}
+.auth-choice-heading h1,.onboard-heading,.home-section-title { color:#20243a !important; }
+.auth-choice-primary { background:linear-gradient(145deg,#f1efff,#fff) !important; border-color:#cfc8ff !important; }
+.onboard-hero { background:linear-gradient(120deg,#eeecff,#fff 75%) !important; border:1px solid #ddd8ff !important; }
+.onboard-hero h1 { color:#20243a !important; }
+.onboard-hero h1 span { color:#6657e8 !important; }
+.onboard-hero p { color:#68718a !important; }
+
+/* Dashboard */
+.home-hero { background:linear-gradient(120deg,#eeecff,#fafaff 78%) !important; border:1px solid #ddd8ff !important; box-shadow:0 12px 32px rgba(55,48,125,.08) !important; }
+.home-hero h1 { color:#20243a !important; }
+.home-hero p { color:#68718a !important; }
+.home-hero-mark { background:#fff !important; border:1px solid #e1e5f0 !important; color:#6657e8 !important; }
+.home-hero-mark span { background:linear-gradient(135deg,#6657e8,#9b62f6) !important; }
+.home-hero-mark small { color:#68718a !important; }
+.home-stat-value,.home-recent-empty strong { color:#20243a !important; }
+.home-stat-label,.home-recent-empty p { color:#68718a !important; }
+.home-recent-item { border-bottom-color:#edf0f6 !important; }
+
+/* Authentication and welcome */
+.auth-story,.auth-form-panel,.welcome-main,.welcome-side {
+  background:linear-gradient(145deg,#292747,#39345f) !important; border:1px solid #514b83 !important;
+}
+.auth-story-title,.welcome-main .welcome-title,.auth-form-panel h1 { color:#fff !important; }
+.auth-story-copy,.welcome-step span,.auth-form-panel p { color:#d6d4ea !important; }
+.welcome-step strong { color:#fff !important; }
+.welcome-step { border-bottom-color:rgba(255,255,255,.13) !important; }
+.welcome-step-num { background:rgba(255,255,255,.13) !important; color:#d9d2ff !important; }
+
+/* Sidebar: keep a visible, full-width navigation rail */
+section[data-testid="stSidebar"] {
+  background:linear-gradient(180deg,#24233f 0%,#302d55 100%) !important;
+  border-right:1px solid #45416f !important;
+  min-width:265px !important;
+}
+section[data-testid="stSidebar"][aria-expanded="false"] {
+  min-width:265px !important; width:265px !important; margin-left:0 !important;
+}
+section[data-testid="stSidebar"] > div { padding:1.2rem .9rem !important; }
+section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p { color:#e6e4f5 !important; }
+section[data-testid="stSidebar"] .stButton > button {
+  min-height:45px !important; text-align:left !important; padding-left:14px !important;
+  color:#e9e7f8 !important; background:rgba(255,255,255,.07) !important;
+  border:1px solid rgba(255,255,255,.12) !important; box-shadow:none !important;
+}
+section[data-testid="stSidebar"] .stButton > button:hover {
+  color:#fff !important; background:rgba(139,119,255,.28) !important;
+  border-color:#a99bff !important;
+}
+.profile-card { background:rgba(255,255,255,.09) !important; border-color:rgba(255,255,255,.14) !important; }
+.profile-name { color:#fff !important; }
+.profile-email,.sidebar-caption { color:#c0bddb !important; }
+
+/* Inputs and panels */
+.stTextInput input,.stTextArea textarea,.stNumberInput input,.stSelectbox div[data-baseweb="select"] > div {
+  background:#fff !important; color:#20243a !important; border:1px solid #d9deeb !important; border-radius:12px !important;
+}
+.stTextInput label,.stTextArea label,.stSelectbox label { color:#444b64 !important; }
+[data-testid="stFileUploaderDropzone"] { background:#fafaff !important; border:1.5px dashed #aaa0f2 !important; }
+[data-testid="stFileUploaderDropzone"] button { background:#f0edff !important; color:#5142c4 !important; border:1px solid #d8d1ff !important; }
+div[data-testid="stVerticalBlockBorderWrapper"],.panel,.panel-soft,.metric-card,.action-tile,.result-card,.library-card {
+  background:#fff !important; border:1px solid #e1e5f0 !important; box-shadow:0 8px 24px rgba(35,43,78,.055) !important;
+}
+.section-title,.panel-title,.metric-value,.action-title,.result-title,.library-name { color:#20243a !important; }
+.section-description,.panel-copy,.metric-label,.action-copy,.result-meta,.library-meta { color:#68718a !important; }
+div[data-testid="stAlert"] { background:#f1efff !important; border:1px solid #d9d3ff !important; color:#39335f !important; }
+details[data-testid="stExpander"] { background:#fff !important; border:1px solid #e1e5f0 !important; }
+.result-type,.score-pill { background:#f0edff !important; border:1px solid #d8d1ff !important; color:#5545cb !important; }
+.result-time,.section-eyebrow,.mini-label,.panel-kicker,.home-kicker { color:#6657e8 !important; }
+.result-body { color:#46506a !important; }
+hr { border-color:#e1e5f0 !important; }
+
+/* Clearly highlighted primary and navigation actions */
+.st-key-landing_get_started button,
+.st-key-auth_signin button,
+.st-key-auth_signup button,
+.st-key-auth_choice_back button,
+.st-key-signup_back button,
+.st-key-signin_back button,
+.st-key-signup_back_landing button,
+.st-key-signin_back_landing button,
+.st-key-welcome_back button,
+.st-key-enter_clipquest button,
+.st-key-dashboard_back_home button,
+.st-key-exit_restart button {
+  min-height:50px !important;
+  color:#fff !important;
+  font-weight:800 !important;
+  letter-spacing:.2px !important;
+  border:1px solid rgba(255,255,255,.55) !important;
+  background:linear-gradient(110deg,#6657e8 0%,#895cf4 55%,#a35cf0 100%) !important;
+  box-shadow:0 9px 24px rgba(102,87,232,.28) !important;
+}
+.st-key-landing_get_started button:hover,
+.st-key-auth_signin button:hover,
+.st-key-auth_signup button:hover,
+.st-key-auth_choice_back button:hover,
+.st-key-signup_back button:hover,
+.st-key-signin_back button:hover,
+.st-key-signup_back_landing button:hover,
+.st-key-signin_back_landing button:hover,
+.st-key-welcome_back button:hover,
+.st-key-enter_clipquest button:hover,
+.st-key-dashboard_back_home button:hover,
+.st-key-exit_restart button:hover {
+  color:#fff !important;
+  background:linear-gradient(110deg,#5142d1,#7544df 55%,#8d45dc) !important;
+  border-color:#b9adff !important;
+  box-shadow:0 12px 30px rgba(102,87,232,.38) !important;
+  transform:translateY(-2px) !important;
+}
+.st-key-auth_choice_back,.st-key-signup_back,.st-key-signin_back,.st-key-welcome_back,.st-key-dashboard_back_home {
+  max-width:245px !important;
+}
+.st-key-landing_get_started button,.st-key-enter_clipquest button { font-size:16px !important; }
+.st-key-auth_signin button,.st-key-auth_signup button { font-size:15px !important; }
+
+"""
+
+REDESIGN_CSS = """
+/* New structural layouts: editorial landing and split workspace dashboard */
+.launch-hero {
+  padding: 54px 6% 48px; margin: 20px 0 26px; text-align: center;
+  border-radius: 30px; background: linear-gradient(135deg,#102f56 0%,#163f70 48%,#087e9f 100%);
+  border: 1px solid #c9d9ec; box-shadow: 0 20px 48px rgba(26,57,97,.14);
+}
+.launch-eyebrow { display:inline-flex; align-items:center; gap:9px; padding:8px 13px; border-radius:30px; background:rgba(255,255,255,.12); color:#d9f6ff; font-size:10px; font-weight:800; letter-spacing:1.8px; }
+.launch-dot { width:7px; height:7px; border-radius:50%; background:#69e2e8; }
+.launch-headline { margin:24px 0 13px; color:#fff; font:800 clamp(36px,5.4vw,66px)/1.07 'Manrope',sans-serif; letter-spacing:-2.7px; }
+.launch-headline span { color:#8de6ee; }
+.launch-description { max-width:720px; margin:0 auto; color:#e0edf8 !important; font-size:15px; line-height:1.8; }
+.launch-benefits { display:flex; flex-wrap:wrap; justify-content:center; gap:12px 25px; margin-top:25px; color:#e4f8ff; font-size:12px; }
+.launch-feature { min-height:190px; padding:22px; border-radius:20px; background:#fff; border:1px solid #dce5ef; box-shadow:0 9px 25px rgba(31,57,89,.06); }
+.launch-feature-top { display:flex; align-items:center; justify-content:space-between; color:#2563eb; font-size:11px; font-weight:800; letter-spacing:1px; }
+.launch-feature-top b { width:42px; height:42px; display:grid; place-items:center; border-radius:13px; background:#edf4ff; color:#1763b5; font-size:21px; }
+.launch-feature h3 { margin:22px 0 7px; color:#172b45 !important; font:750 17px 'Manrope',sans-serif; }
+.launch-feature p { margin:0; color:#687b92 !important; font-size:12px; line-height:1.7; }
+.launch-footnote { padding:12px 0; color:#718198; font-size:11px; }
+.home-hero { display:flex; justify-content:space-between; align-items:center; gap:20px; padding:30px 34px; margin:8px 0 20px; border-radius:25px; background:linear-gradient(120deg,#e8f1ff,#f8fbff 72%); border:1px solid #d6e3f3; }
+.home-kicker { color:#2563eb; font-size:10px; font-weight:800; letter-spacing:1.8px; }
+.home-hero h1 { margin:8px 0 5px; color:#14243b !important; font:800 clamp(28px,3.4vw,40px)/1.1 'Manrope',sans-serif; letter-spacing:-1.4px; }
+.home-hero p { margin:0; color:#60748c !important; font-size:13px; line-height:1.6; }
+.home-hero-mark { display:flex; align-items:center; gap:10px; padding:13px 16px; border-radius:17px; background:#fff; border:1px solid #d6e3f3; color:#2563eb; }
+.home-hero-mark span { display:grid; place-items:center; width:42px; height:42px; border-radius:13px; color:white; background:linear-gradient(135deg,#2563eb,#0891b2); font-size:18px; }
+.home-hero-mark small { color:#52677f; font-size:9px; font-weight:800; letter-spacing:1.2px; }
+.home-stat { display:flex; align-items:center; gap:12px; min-height:88px; padding:15px; border-radius:16px; background:#fff; border:1px solid #dce5ef; }
+.home-stat-symbol { display:grid; place-items:center; width:38px; height:38px; flex:none; border-radius:12px; background:#edf4ff; color:#2563eb; font-size:19px; }
+.home-stat-value { color:#14243b; font:800 24px 'Manrope',sans-serif; }
+.home-stat-label { color:#718198; font-size:9px; font-weight:800; letter-spacing:1px; }
+.home-section-title { margin:0 0 14px; color:#172b45; font:800 22px 'Manrope',sans-serif; }
+.home-action-row { display:flex; align-items:center; gap:13px; min-height:76px; padding:12px 14px; margin-bottom:10px; border-radius:16px; background:#fff; border:1px solid #dce5ef; }
+.home-action-icon { display:grid; place-items:center; width:42px; height:42px; flex:none; border-radius:13px; background:#edf4ff; color:#2563eb; font-size:20px; }
+.home-action-row strong { color:#172b45; font-size:13px; }
+.home-action-row p { margin:3px 0 0; color:#718198 !important; font-size:10px; line-height:1.5; }
+.home-recent-panel { padding:7px 15px; border-radius:18px; background:#fff; border:1px solid #dce5ef; }
+.home-recent-item { display:flex; align-items:center; gap:11px; padding:13px 0; border-bottom:1px solid #edf1f6; }
+.home-recent-item:last-child { border-bottom:0; }
+.home-recent-icon { display:grid; place-items:center; width:38px; height:38px; border-radius:12px; background:#edf4ff; font-size:18px; }
+.home-recent-item strong { display:block; color:#263c58; font-size:11px; overflow-wrap:anywhere; }
+.home-recent-item small { display:block; color:#7a8ba0; font-size:10px; margin-top:4px; }
+.home-recent-empty { padding:28px 18px; text-align:center; border:1px dashed #cbd9e9; border-radius:18px; background:#fff; }
+.home-empty-icon { color:#2563eb; font-size:28px; margin-bottom:10px; }
+.home-recent-empty strong { color:#203a59; font-size:13px; }
+.home-recent-empty p { color:#718198 !important; font-size:11px; line-height:1.6; }
+
+.onboard-hero { padding:42px 24px 38px; margin:20px 0 30px; text-align:center; border-radius:28px; background:linear-gradient(135deg,#eaf2ff,#f9fbff 70%); border:1px solid #d6e3f3; }
+.onboard-icon { display:grid; place-items:center; width:62px; height:62px; margin:0 auto 17px; border-radius:20px; color:#fff; font-size:27px; background:linear-gradient(135deg,#2563eb,#0891b2); box-shadow:0 10px 25px rgba(37,99,235,.2); }
+.onboard-hero h1 { margin:12px 0 8px; color:#14243b !important; font:800 clamp(32px,4.5vw,48px)/1.1 'Manrope',sans-serif; letter-spacing:-1.8px; }
+.onboard-hero h1 span { color:#2563eb; }
+.onboard-hero p { margin:0 auto; max-width:580px; color:#687b92 !important; font-size:14px; line-height:1.7; }
+.onboard-heading { margin:0 0 14px; color:#172b45; font:800 21px 'Manrope',sans-serif; }
+.onboard-step { min-height:180px; padding:22px; border-radius:19px; background:#fff; border:1px solid #dce5ef; box-shadow:0 8px 24px rgba(31,57,89,.05); }
+.onboard-step-top { display:flex; align-items:center; justify-content:space-between; margin-bottom:22px; color:#2563eb; font-size:11px; font-weight:800; }
+.onboard-step-top b { display:grid; place-items:center; width:42px; height:42px; border-radius:13px; background:#edf4ff; font-size:20px; }
+.onboard-step strong { display:block; color:#203a59; font-size:14px; margin-bottom:6px; }
+.onboard-step p { color:#718198 !important; font-size:11px; line-height:1.6; margin:0; }
+
+
+.auth-choice-heading { padding:36px 8px 28px; text-align:center; }
+.auth-choice-heading h1 { margin:10px 0 7px; color:#14243b !important; font:800 clamp(30px,4vw,43px) 'Manrope',sans-serif; letter-spacing:-1.6px; }
+.auth-choice-heading p { color:#687b92 !important; font-size:13px; }
+.auth-choice-card { min-height:250px; padding:30px; border-radius:23px; background:#fff; border:1px solid #dce5ef; box-shadow:0 12px 32px rgba(31,57,89,.07); }
+.auth-choice-primary { background:linear-gradient(145deg,#edf4ff,#fff); border-color:#cbdcf2; }
+.auth-choice-symbol { display:grid; place-items:center; width:52px; height:52px; border-radius:16px; background:#edf4ff; color:#2563eb; font-size:25px; margin-bottom:24px; }
+.auth-choice-tag { color:#2563eb; font-size:9px; font-weight:800; letter-spacing:1.5px; }
+.auth-choice-card h2 { color:#172b45 !important; font:800 25px 'Manrope',sans-serif; margin:8px 0; }
+.auth-choice-card p { max-width:360px; color:#687b92 !important; font-size:12px; line-height:1.7; }
+.auth-choice-note { margin:22px 0; text-align:center; color:#718198; font-size:11px; }
+
+@media(max-width:850px) {
+  .launch-hero { padding:36px 18px; }
+  .home-hero { padding:23px 20px; }
+  .home-hero-mark { display:none; }
+  .home-stat { flex-direction:column; align-items:flex-start; gap:6px; }
+}
+"""
+
+FINAL_POLISH_CSS = """
+/* Midnight navy + electric blue + aqua: one consistent palette */
+.stApp { background:linear-gradient(135deg,#050d1b 0%,#0a1b30 55%,#071426 100%) !important; color:#f4f8ff !important; }
+.block-container { max-width:1440px !important; }
+h1,h2,h3,h4,h5,p,label,.stMarkdown,[data-testid="stMarkdownContainer"] { color:#eaf2fc !important; }
+[data-testid="stCaptionContainer"] { color:#b3c2d5 !important; }
+.brand-name,.section-title,.panel-title,.metric-value,.action-title,.result-title,.library-name,.home-section-title,.home-action-row strong,.home-recent-item strong,.home-stat-value,.home-recent-empty strong { color:#f4f8ff !important; }
+.brand-sub,.section-description,.panel-copy,.metric-label,.action-copy,.result-meta,.library-meta,.home-action-row p,.home-recent-item small,.home-stat-label,.home-recent-empty p { color:#b3c2d5 !important; }
+.launch-hero,.home-hero,.onboard-hero { background:linear-gradient(120deg,#102d50 0%,#164875 55%,#087f91 100%) !important; border:1px solid rgba(95,210,225,.35) !important; box-shadow:0 20px 48px rgba(0,0,0,.24) !important; }
+.launch-headline,.home-hero h1,.onboard-hero h1,.onboard-hero h1 span { color:#ffffff !important; }
+.launch-description,.home-hero p,.onboard-hero p { color:#d6e7f5 !important; }
+.launch-feature,.onboard-step,.auth-choice-card,.home-stat,.home-action-row,.home-recent-panel,.home-recent-empty,div[data-testid="stVerticalBlockBorderWrapper"],.panel,.panel-soft,.metric-card,.action-tile,.result-card,.library-card { background:linear-gradient(145deg,#112943,#0b1d32) !important; border:1px solid rgba(125,190,225,.22) !important; box-shadow:0 10px 28px rgba(0,0,0,.18) !important; }
+.launch-feature h3,.onboard-step strong,.auth-choice-card h2 { color:#f4f8ff !important; }
+.launch-feature p,.onboard-step p,.auth-choice-card p,.auth-choice-heading p,.auth-choice-note { color:#b3c2d5 !important; }
+.auth-choice-heading h1,.onboard-heading { color:#f4f8ff !important; }
+.auth-choice-symbol,.home-stat-symbol,.home-action-icon,.home-recent-icon,.onboard-icon { background:rgba(54,201,213,.16) !important; color:#66e1e8 !important; }
+.auth-story,.auth-form-panel,.welcome-main,.welcome-side { background:linear-gradient(145deg,#102d4d,#091a2e) !important; border:1px solid rgba(125,190,225,.25) !important; }
+.auth-story-title,.welcome-main .welcome-title,.auth-form-panel h1,.welcome-step strong { color:#ffffff !important; }
+.auth-story-copy,.welcome-step span,.auth-form-panel p { color:#c0d1e2 !important; }
+.auth-choice-primary { background:linear-gradient(145deg,#123b5a,#0c2943) !important; border-color:rgba(83,204,218,.35) !important; }
+.stTextInput input,.stTextArea textarea,.stNumberInput input,.stSelectbox div[data-baseweb="select"] > div { background:#07182b !important; color:#f4f8ff !important; border:1px solid rgba(125,190,225,.35) !important; }
+.stTextInput label,.stTextArea label,.stSelectbox label { color:#d2e0ed !important; }
+.stButton > button { min-height:46px !important; color:#ffffff !important; font-weight:800 !important; background:linear-gradient(110deg,#2869e8,#087f9b) !important; border:1px solid rgba(110,220,235,.45) !important; border-radius:12px !important; box-shadow:0 8px 22px rgba(28,105,207,.25) !important; }
+.stButton > button p,.stButton > button span { color:#ffffff !important; }
+.stButton > button:hover { background:linear-gradient(110deg,#1f55c8,#066579) !important; border-color:#8ceaf0 !important; transform:translateY(-1px) !important; }
+.st-key-landing_get_started button,.st-key-auth_signin button,.st-key-auth_signup button,.st-key-auth_choice_back button,.st-key-signup_back button,.st-key-signin_back button,.st-key-signup_back_landing button,.st-key-signin_back_landing button,.st-key-welcome_back button,.st-key-enter_clipquest button,.st-key-dashboard_back_home button,.st-key-exit_restart button,.st-key-signup_submit button,.st-key-signin_submit button { min-height:52px !important; color:#ffffff !important; font-size:15px !important; font-weight:900 !important; background:linear-gradient(110deg,#2869e8,#087f9b) !important; border:1px solid rgba(125,232,239,.7) !important; box-shadow:0 10px 28px rgba(27,111,216,.35) !important; }
+.st-key-landing_get_started button p,.st-key-auth_signin button p,.st-key-auth_signup button p,.st-key-enter_clipquest button p { color:#ffffff !important; }
+section[data-testid="stSidebar"] { display:block !important; visibility:visible !important; width:270px !important; min-width:270px !important; background:linear-gradient(180deg,#061326 0%,#0b2340 100%) !important; border-right:1px solid rgba(110,200,225,.25) !important; transform:none !important; margin-left:0 !important; }
+section[data-testid="stSidebar"][aria-expanded="false"] { display:block !important; visibility:visible !important; width:270px !important; min-width:270px !important; transform:none !important; margin-left:0 !important; }
+section[data-testid="stSidebar"] > div { width:270px !important; min-width:270px !important; padding:1.2rem .9rem !important; }
+section[data-testid="stSidebar"] .stButton > button { width:100% !important; min-height:47px !important; justify-content:flex-start !important; text-align:left !important; color:#eef7ff !important; background:rgba(255,255,255,.07) !important; border:1px solid rgba(135,195,225,.18) !important; box-shadow:none !important; }
+section[data-testid="stSidebar"] .stButton > button p { color:#eef7ff !important; }
+section[data-testid="stSidebar"] .stButton > button:hover { background:rgba(43,119,174,.35) !important; border-color:#57d3df !important; }
+section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p { color:#eaf2fc !important; }
+.profile-card { background:rgba(255,255,255,.08) !important; border-color:rgba(135,195,225,.2) !important; }
+.profile-name { color:#ffffff !important; }
+.profile-email,.sidebar-caption { color:#b3c2d5 !important; }
+[data-testid="stFileUploaderDropzone"] { background:#102943 !important; border:1.5px dashed #43b9cb !important; }
+[data-testid="stFileUploaderDropzone"] button { color:#ffffff !important; background:#185078 !important; }
+div[data-testid="stAlert"] { background:#102b43 !important; border:1px solid rgba(102,190,213,.3) !important; color:#eff8ff !important; }
+details[data-testid="stExpander"] { background:#0c2138 !important; border:1px solid rgba(118,183,216,.2) !important; }
+hr { border-color:rgba(125,190,225,.2) !important; }
+"""
+
+st.markdown(f"<style>{APP_CSS}{PREMIUM_CSS}{REDESIGN_CSS}{DARK_THEME_CSS}{FINAL_POLISH_CSS}</style>", unsafe_allow_html=True)
+
+
+# =========================================================
+# BRAND AND FOOTER
+# =========================================================
+
+def show_brand():
+    render_html("""
+    <div class="brand-lockup">
+      <div class="brand-symbol">▶</div>
+      <div><div class="brand-name">ClipQuest</div><div class="brand-sub">Your media, understood</div></div>
+    </div>
+    """)
+
+
+def show_footer():
+    render_html("""
+    <div class="site-footer">
+      <div class="footer-grid">
+        <div><div class="footer-head">🎬 ClipQuest</div><div class="footer-text">Turn long videos and audio recordings into searchable chapters. Find the exact moment that answers your question.</div></div>
+        <div><div class="footer-head">EXPLORE</div><div class="footer-text">Upload media, transcribe speech, create chapters, search by meaning, and generate summaries, notes, flashcards and quizzes.</div></div>
+        <div><div class="footer-head">LOCAL WORKSPACE</div><div class="footer-text">Your media and database records remain in your project folders. Google sign-in and direct media-link downloading are not configured in this version.</div></div>
+      </div>
+      <div class="footer-bottom">© 2026 ClipQuest · Every video has the answer.</div>
+    </div>
+    """)
+
+
+def page_top(label):
+    render_html(f'<div class="page-topline"><div class="breadcrumb">CLIPQUEST <span style="color:#4c8cbb;">/</span> {html.escape(label.upper())}</div><div class="breadcrumb">MEDIA INTELLIGENCE WORKSPACE</div></div>')
+
+
+# =========================================================
+# MEDIA LIBRARY AND STATS
+# =========================================================
 
 def load_saved_media():
     library = []
-
-    for item in get_all_media():
-        try:
-            chapters = json.loads(item.get("chapters") or "[]")
-        except (json.JSONDecodeError, TypeError):
-            chapters = []
-
-        segments = [
-            {
-                "start": chapter.get("start", 0),
-                "end": chapter.get("end", 0),
-                "text": chapter.get("text", ""),
-            }
-            for chapter in chapters
-            if isinstance(chapter, dict)
-        ]
-
+    for item in get_media_list():
         library.append({
             "id": item["id"],
             "name": item["name"],
             "path": item["file_path"],
             "language": item.get("language") or "Unknown",
-            "text": item.get("transcript") or "",
-            "segments": segments,
-            "chapters": chapters,
-            "search_index": build_search_index(segments),
+            "chapters": safe_json_list(item.get("chapters")),
         })
-
     return library
+
+
+def compute_stats(library):
+    videos = sum(1 for item in library if Path(item["path"]).suffix.lower() in VIDEO_EXTENSIONS)
+    chapter_count = sum(len(item.get("chapters", [])) for item in library)
+    return {
+        "total": len(library),
+        "videos": videos,
+        "audio": len(library) - videos,
+        "chapters": chapter_count,
+        "duration": "—",
+    }
 
 
 def refresh_library():
     st.session_state.library = load_saved_media()
+    st.session_state.stats = compute_stats(st.session_state.library)
 
 
-if "library" not in st.session_state:
-    st.session_state.library = load_saved_media()
+def load_full_media(media_id):
+    item = get_media_by_id(media_id)
+    if not item:
+        return None
+    item["segments_list"] = safe_json_list(item.get("segments"))
+    item["chapters_list"] = safe_json_list(item.get("chapters"))
+    item["transcript_text"] = item.get("transcript") or ""
+    return item
 
-st.title("🎬 ClipQuest")
-st.caption("Every video has the answer.")
 
-page = st.sidebar.radio(
-    "Navigation",
-    [
-        "Home",
-        "Add Media",
-        "Deep Search",
-        "Video Library",
-        "Study Tools",
-        "Settings",
-    ],
-    key="navigation_page",
-)
+if not st.session_state.library:
+    refresh_library()
+elif not st.session_state.stats:
+    st.session_state.stats = compute_stats(st.session_state.library)
 
-if page == "Home":
-    st.header("Welcome to ClipQuest")
-    st.write("Turn long videos into searchable chapters and study material.")
 
-    st.markdown("""
-    - 🎬 Upload video and audio files
-    - 🌐 Choose the spoken language
-    - 📑 Create timestamped chapters
-    - 🔍 Search across processed media
-    - 📝 Generate summaries and notes
-    - 🧠 Create flashcards and quizzes
+# =========================================================
+# LANDING PAGE — PRODUCT INTRODUCTION
+# =========================================================
+
+# Keep a safe dashboard-page value available during Streamlit reruns.
+page = st.session_state.get("dashboard_page", "Home")
+
+if st.session_state.page == "landing":
+    show_brand()
+
+    render_html("""
+    <section class="launch-hero">
+      <div class="launch-eyebrow"><span class="launch-dot"></span> YOUR PERSONAL MEDIA WORKSPACE</div>
+      <div class="launch-headline">Find the <span>important moment.</span><br>Skip the hours of searching.</div>
+      <p class="launch-description">ClipQuest turns long video and audio recordings into organized chapters, searchable ideas and useful study material — all in one workspace.</p>
+      <div class="launch-benefits">
+        <span>✓ Timestamped chapters</span><span>✓ Meaning-based search</span><span>✓ Study tools</span>
+      </div>
+    </section>
     """)
 
-    st.info("Choose Add Media from the sidebar to get started.")
+    c1, c2, c3 = st.columns(3, gap="large")
+    feature_cards = [
+        ("01", "Organize recordings", "Upload video or audio and turn the transcript into clear chapters.", "📁"),
+        ("02", "Find exact moments", "Search a question or topic and jump to the matching timestamp.", "⌕"),
+        ("03", "Learn from content", "Create summaries, notes, flashcards and quizzes from your media.", "✦"),
+    ]
+    for col, (number, title, description, symbol) in zip((c1, c2, c3), feature_cards):
+        with col:
+            render_html(f'<div class="launch-feature"><div class="launch-feature-top"><span>{number}</span><b>{symbol}</b></div><h3>{title}</h3><p>{description}</p></div>')
 
-elif page == "Add Media":
-    st.header("Add Media")
+    st.write("")
+    action_col, note_col = st.columns([1, 2], gap="large")
+    with action_col:
+        st.button("Get Started  →", key="landing_get_started", use_container_width=True, on_click=go_to, args=("auth_choice",))
+    with note_col:
+        render_html('<div class="launch-footnote">A local-first learning workspace · Your original media stays in your project folder</div>')
 
-    uploaded_file = st.file_uploader(
-        "Upload a video or audio file",
-        type=[
-            "mp4", "mov", "mkv", "webm",
-            "mp3", "wav", "m4a", "aac", "flac", "ogg",
-        ],
-    )
+    show_footer()
 
-    language_choice = st.selectbox(
-        "Spoken language",
-        [
-            "Auto-detect", "English", "Kannada",
-            "Hindi", "Telugu", "Tamil", "Other",
-        ],
-    )
 
-    language_codes = {
-        "English": "en",
-        "Kannada": "kn",
-        "Hindi": "hi",
-        "Telugu": "te",
-        "Tamil": "ta",
-    }
-    language = language_codes.get(language_choice)
+# =========================================================
+# AUTH CHOICE — TWO CLEAR ENTRY PATHS
+# =========================================================
 
-    if uploaded_file and st.button("Upload and Process"):
-        saved_path = None
-        saved_to_database = False
+elif st.session_state.page == "auth_choice":
+    show_brand()
+    st.button("←  Back to landing", key="auth_choice_back", on_click=go_to, args=("landing",))
+    render_html("""
+    <section class="auth-choice-heading">
+      <div class="home-kicker">CONTINUE TO CLIPQUEST</div>
+      <h1>Your workspace starts here.</h1>
+      <p>Sign in to return to your recordings, or create a local demo account to get started.</p>
+    </section>
+    """)
+    sign_col, create_col = st.columns(2, gap="large")
+    with sign_col:
+        render_html('<div class="auth-choice-card"><div class="auth-choice-symbol">↗</div><div class="auth-choice-tag">ALREADY HAVE AN ACCOUNT?</div><h2>Welcome back.</h2><p>Continue exploring your saved media, chapters and study material.</p></div>')
+        st.button("Sign In  →", key="auth_signin", use_container_width=True, on_click=go_to, args=("signin",))
+    with create_col:
+        render_html('<div class="auth-choice-card auth-choice-primary"><div class="auth-choice-symbol">✦</div><div class="auth-choice-tag">NEW TO CLIPQUEST?</div><h2>Create your space.</h2><p>Set up your demo profile and start building your searchable media library.</p></div>')
+        st.button("Create an Account  ↗", key="auth_signup", use_container_width=True, on_click=go_to, args=("signup",))
+    render_html('<div class="auth-choice-note">Your demo account is temporary and stays active only for the current Streamlit session. Google OAuth is not configured in this build.</div>')
+    show_footer()
 
-        try:
-            with st.spinner("Saving your file..."):
-                saved_path = save_uploaded_file(uploaded_file)
 
-            with st.spinner(
-                "Transcribing speech. The first run may take longer..."
-            ):
-                result = transcribe_media(saved_path, language=language)
+# =========================================================
+# SIGN UP
+# =========================================================
 
-            segments = result.get("segments", [])
-            chapters = create_chapters(segments)
+elif st.session_state.page == "signup":
+    show_brand()
+    st.button("←  Back", key="signup_back", on_click=go_to, args=("auth_choice",))
+    st.button("⌂  Back to Landing", key="signup_back_landing", on_click=go_to, args=("landing",))
+    story_col, form_col = st.columns([1.05, .95], gap="large")
+    with story_col:
+        render_html("""<div class="auth-story"><div><div class="auth-story-kicker">START YOUR WORKSPACE</div><div class="auth-story-title">Make every recording easier to revisit.</div><div class="auth-story-copy">Create your local demo profile and bring your learning workspace together.</div></div><div class="auth-story-points"><div class="auth-story-point"><b>✦</b> Your searchable media library</div><div class="auth-story-point"><b>◷</b> Chapters with timestamps</div><div class="auth-story-point"><b>▤</b> Study material when you need it</div></div></div>""")
+    with form_col:
+        with st.container(border=True):
+            render_html('<div class="auth-top-art">✦</div><div class="center-copy"><h1>Create your account</h1><p>Set up your ClipQuest workspace.</p></div>')
+            name = st.text_input("Full Name", key="signup_name", placeholder="Enter your name")
+            email = st.text_input("Email Address", key="signup_email", placeholder="you@example.com")
+            password = st.text_input("Password", type="password", key="signup_password", placeholder="At least 6 characters")
+            confirm_password = st.text_input("Confirm Password", type="password", key="signup_confirm_password", placeholder="Enter password again")
+            if st.button("Create Account  →", key="signup_submit", use_container_width=True):
+                if not name.strip() or not email.strip() or not password:
+                    st.error("Please fill in all fields.")
+                elif not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email.strip()):
+                    st.error("Please enter a valid email address.")
+                elif len(password) < 6:
+                    st.error("Password must contain at least 6 characters.")
+                elif password != confirm_password:
+                    st.error("Passwords do not match.")
+                else:
+                    st.session_state.demo_name = name.strip()
+                    st.session_state.demo_email = email.strip().lower()
+                    st.session_state.demo_password = password
+                    st.session_state.logged_in = True
+                    go_to("welcome")
+                    st.rerun()
+            render_html('<div class="auth-note">Demo account details are held only for the current Streamlit session.</div>')
+    show_footer()
 
-            save_media(
-                name=uploaded_file.name,
-                file_path=str(saved_path),
-                language=result.get("language", "Unknown"),
-                transcript=result.get("text", ""),
-                chapters=chapters,
+# =========================================================
+# SIGN IN
+# =========================================================
+
+elif st.session_state.page == "signin":
+    show_brand()
+    st.button("←  Back", key="signin_back", on_click=go_to, args=("auth_choice",))
+    st.button("⌂  Back to Landing", key="signin_back_landing", on_click=go_to, args=("landing",))
+    story_col, form_col = st.columns([1.05, .95], gap="large")
+    with story_col:
+        render_html("""<div class="auth-story"><div><div class="auth-story-kicker">WELCOME BACK</div><div class="auth-story-title">Pick up right where your ideas left off.</div><div class="auth-story-copy">Return to your recordings, revisit important moments and continue building your study materials.</div></div><div class="auth-story-points"><div class="auth-story-point"><b>⌕</b> Search across your recordings</div><div class="auth-story-point"><b>▶</b> Jump to matching moments</div><div class="auth-story-point"><b>✎</b> Continue your study tools</div></div></div>""")
+    with form_col:
+        with st.container(border=True):
+            render_html('<div class="auth-top-art">↗</div><div class="center-copy"><h1>Good to see you</h1><p>Sign in to continue to your workspace.</p></div>')
+            email = st.text_input("Email Address", key="signin_email", placeholder="you@example.com")
+            password = st.text_input("Password", type="password", key="signin_password", placeholder="Enter your password")
+            if st.button("Sign In  →", key="signin_submit", use_container_width=True):
+                if not email.strip() or not password:
+                    st.error("Please enter your email and password.")
+                elif email.strip().lower() == st.session_state.demo_email and password == st.session_state.demo_password:
+                    st.session_state.logged_in = True
+                    open_dashboard("Home")
+                    st.rerun()
+                else:
+                    st.error("Account not found in this current session. Create an account first, then sign in.")
+            render_html('<div class="auth-note">This version uses temporary demo authentication.</div>')
+    show_footer()
+
+# =========================================================
+# WELCOME PAGE — ONBOARDING
+# =========================================================
+
+elif st.session_state.page == "welcome":
+    show_brand()
+    st.button("←  Back", key="welcome_back", on_click=go_to, args=("auth_choice",))
+    first_name = (st.session_state.demo_name.split() or ["there"])[0]
+    safe_first_name = html.escape(first_name)
+
+    render_html(f"""
+    <section class="onboard-hero">
+      <div class="onboard-icon">✦</div>
+      <div class="home-kicker">YOUR WORKSPACE IS READY</div>
+      <h1>Welcome to ClipQuest,<br><span>{safe_first_name}.</span></h1>
+      <p>Everything you need to revisit, understand and learn from your recordings starts here.</p>
+    </section>
+    """)
+
+    render_html('<div class="onboard-heading">Your first three steps</div>')
+    step_columns = st.columns(3, gap="large")
+    onboarding_steps = [
+        ("01", "Upload a recording", "Choose a video or audio file from your device.", "📤"),
+        ("02", "Explore key moments", "Review chapters and search for the ideas you need.", "⌕"),
+        ("03", "Create study material", "Generate summaries, notes, flashcards and quizzes.", "✦"),
+    ]
+    for col, (number, title, description, symbol) in zip(step_columns, onboarding_steps):
+        with col:
+            render_html(f'<div class="onboard-step"><div class="onboard-step-top"><span>{number}</span><b>{symbol}</b></div><strong>{title}</strong><p>{description}</p></div>')
+
+    st.write("")
+    _, middle, _ = st.columns([1, 1.2, 1])
+    with middle:
+        st.button("Open My Workspace  →", key="enter_clipquest", use_container_width=True, on_click=open_dashboard, args=("Home",))
+    show_footer()
+
+
+# =========================================================
+# GOODBYE PAGE
+# =========================================================
+
+elif st.session_state.page == "goodbye":
+    show_brand()
+    render_html("""
+    <div class="welcome-banner" style="margin-top:25px;padding:65px 20px;">
+      <div class="welcome-star">↗</div>
+      <div class="welcome-title">Until next time.</div>
+      <div class="welcome-sub">Thanks for exploring with ClipQuest. Your saved media and database records remain in your project.</div>
+    </div>
+    """)
+    _, middle, _ = st.columns([1.2, 1, 1.2])
+    with middle:
+        st.button("Back to Start  →", key="exit_restart", use_container_width=True, on_click=go_to, args=("landing",))
+    show_footer()
+
+
+# =========================================================
+# MAIN DASHBOARD
+# =========================================================
+
+elif st.session_state.page == "dashboard":
+
+    if not st.session_state.logged_in:
+        go_to("landing")
+        st.rerun()
+
+    current_page = st.session_state.get("dashboard_page", "Home")
+    menu_items = [
+        ("🏠", "Home"),
+        ("📤", "Add Media"),
+        ("⌕", "Deep Search"),
+        ("▤", "Video Library"),
+        ("✎", "Study Tools"),
+        ("⚙", "Settings"),
+    ]
+
+    with st.sidebar:
+        show_brand()
+        user_name = st.session_state.demo_name or "ClipQuest User"
+        user_email = st.session_state.demo_email or "-"
+        render_html(f"""
+        <div class="profile-card">
+          <div class="avatar">{html.escape(user_name[:1].upper())}</div>
+          <div style="min-width:0;"><div class="profile-name">{html.escape(user_name)}</div><div class="profile-email">{html.escape(user_email)}</div></div>
+        </div>
+        <div class="sidebar-caption">WORKSPACE MENU</div>
+        """)
+        for icon, section in menu_items:
+            key = "sidebar_" + section.replace(" ", "_")
+            if section == current_page:
+                render_html(f'<style>.st-key-{key} button{{background:linear-gradient(110deg,rgba(48,111,231,.8),rgba(7,137,160,.55))!important;border-color:rgba(94,208,238,.42)!important;color:white!important;}}</style>')
+            st.button(
+                f"{icon}   {section}",
+                key=key,
+                use_container_width=True,
+                on_click=open_dashboard,
+                args=(section,),
             )
-            saved_to_database = True
+        st.divider()
+        st.button("↪  Logout", key="dashboard_logout", use_container_width=True, on_click=logout)
+        st.button("⏻  Exit", key="sidebar_exit", use_container_width=True, on_click=exit_app)
 
-            refresh_library()
+    page = current_page
+    if page != "Home":
+        st.button("←  Back to Home", key="dashboard_back_home", on_click=open_dashboard, args=("Home",))
+    page_top(page)
 
-            st.success("Processing complete!")
-            st.write(f"Detected language: {result.get('language', 'Unknown')}")
-            st.write(
-                f"Transcript length: {len(result.get('text', ''))} characters"
-            )
-            st.write(f"Chapters created: {len(chapters)}")
+    # -----------------------------------------------------
+    # HOME — OVERVIEW DASHBOARD
+    # -----------------------------------------------------
 
-            with st.expander("View transcript"):
-                st.write(result.get("text", "") or "No speech detected.")
+    if page == "Home":
+        stats = st.session_state.stats
 
-            st.subheader("Automatic Chapters")
+        render_html(f"""
+        <section class="home-hero">
+          <div>
+            <div class="home-kicker">CLIPQUEST WORKSPACE</div>
+            <h1>Welcome back, {html.escape((st.session_state.demo_name or 'there').split()[0])}.</h1>
+            <p>Your recordings, key moments and learning materials — together in one place.</p>
+          </div>
+          <div class="home-hero-mark"><span>▶</span><small>MEDIA<br>WORKSPACE</small></div>
+        </section>
+        """)
 
-            if chapters:
-                for chapter in chapters:
-                    st.markdown(
-                        f"**{format_timestamp(chapter['start'])} — "
-                        f"{chapter['title']}**"
-                    )
-                    st.write(chapter["text"])
+        stat_data = [
+            ("{0}".format(stats["total"]), "TOTAL MEDIA", "▤"),
+            ("{0}".format(stats["videos"]), "VIDEOS", "▶"),
+            ("{0}".format(stats["audio"]), "AUDIO FILES", "♫"),
+            ("{0}".format(stats["chapters"]), "CHAPTERS", "⌑"),
+        ]
+        stat_cols = st.columns(4, gap="small")
+        for col, (value, label, symbol) in zip(stat_cols, stat_data):
+            with col:
+                render_html(f'<div class="home-stat"><div class="home-stat-symbol">{symbol}</div><div class="home-stat-value">{value}</div><div class="home-stat-label">{label}</div></div>')
+
+        st.write("")
+        left, right = st.columns([1.55, 1], gap="large")
+        with left:
+            mini_label("YOUR WORKSPACE")
+            render_html('<div class="home-section-title">What would you like to do?</div>')
+            action_data = [
+                ("📤", "Add Media", "Import and process a new video or audio recording.", "Add Media"),
+                ("⌕", "Deep Search", "Ask a question and find matching moments.", "Deep Search"),
+                ("▤", "Video Library", "Browse your saved recordings and chapters.", "Video Library"),
+                ("✦", "Study Tools", "Create summaries, notes, flashcards and quizzes.", "Study Tools"),
+            ]
+            for icon, title, description, target in action_data:
+                action_col, button_col = st.columns([4, 1.2], gap="small")
+                with action_col:
+                    render_html(f'<div class="home-action-row"><div class="home-action-icon">{icon}</div><div><strong>{title}</strong><p>{description}</p></div></div>')
+                with button_col:
+                    st.button("Open  →", key=f"home_action_{target.replace(' ', '_')}", use_container_width=True, on_click=open_dashboard, args=(target,))
+
+        with right:
+            mini_label("RECENTLY ADDED")
+            if not st.session_state.library:
+                render_html('<div class="home-recent-empty"><div class="home-empty-icon">▤</div><strong>Your library is empty</strong><p>Add your first recording to start building your searchable workspace.</p></div>')
+                st.button("＋ Add your first media", key="home_add_media", use_container_width=True, on_click=open_dashboard, args=("Add Media",))
             else:
-                st.info("No chapters were created for this media.")
+                render_html('<div class="home-recent-panel">')
+                for item in st.session_state.library[:6]:
+                    suffix = Path(item["path"]).suffix.lower()
+                    icon = "🎬" if suffix in VIDEO_EXTENSIONS else "🎧"
+                    render_html(f'<div class="home-recent-item"><span class="home-recent-icon">{icon}</span><div><strong>{html.escape(item["name"])}</strong><small>{html.escape(item["language"])} · {len(item["chapters"])} chapters</small></div></div>')
+                render_html('</div>')
+                st.button("View full library  →", key="home_view_library", use_container_width=True, on_click=open_dashboard, args=("Video Library",))
 
-        except Exception as error:
-            st.error(f"Processing failed: {error}")
-            st.caption(
-                "Check the VS Code terminal for details and try a short "
-                "supported file."
-            )
+    # -----------------------------------------------------
+    # ADD MEDIA — UPLOAD WORKSPACE
+    # -----------------------------------------------------
 
-            if saved_path is not None and not saved_to_database:
-                try:
-                    Path(saved_path).unlink(missing_ok=True)
-                except OSError:
-                    pass
-
-    st.divider()
-    st.subheader("Media Link")
-    st.info(
-        "URL checking is available, but direct media downloading "
-        "has not been implemented yet."
-    )
-
-    media_url = st.text_input("Paste a media URL")
-
-    if st.button("Check Link"):
-        if validate_media_url(media_url):
-            st.success(
-                "The URL format looks valid. The media has not been downloaded."
-            )
-        else:
-            st.error("Enter a valid URL beginning with http:// or https://.")
-
-elif page == "Deep Search":
-    st.header("Deep Search")
-    query = st.text_input("What do you want to find?")
-
-    if st.button("Search"):
-        if not query.strip():
-            st.warning("Enter a question or search phrase first.")
-
-        elif not st.session_state.library:
-            st.info("Your library is empty. Process a media file first.")
-
-        else:
-            all_results = []
-
-            with st.spinner("Searching your library..."):
-                for item in st.session_state.library:
-                    results = search_segments(
-                        query,
-                        item["search_index"],
-                        top_k=5,
-                    )
-
-                    for result in results:
-                        all_results.append((item["name"], result))
-
-            all_results.sort(
-                key=lambda pair: pair[1]["score"],
-                reverse=True,
-            )
-
-            if not all_results:
-                st.info("No matching segments found.")
-            else:
-                for name, result in all_results[:10]:
-                    st.markdown(
-                        f"**{name} — "
-                        f"{format_timestamp(result.get('start', 0))}** "
-                        f"(match: {result['score']:.2f})"
-                    )
-                    st.write(result.get("text", ""))
-
-elif page == "Video Library":
-    st.header("Video Library")
-
-    if not st.session_state.library:
-        st.info("Your library is empty. Process a media file first.")
-
-    else:
-        for item in st.session_state.library:
-            with st.expander(item["name"]):
-                st.write(f"Language: {item['language']}")
-                st.write(f"Chapters: {len(item['chapters'])}")
-                st.write(f"Saved file: {item['path']}")
-
-                if st.button(
-                    "View transcript",
-                    key=f"transcript_{item['id']}",
-                ):
-                    st.write(item["text"] or "No transcript available.")
-
-                if st.button(
-                    "Delete media",
-                    key=f"delete_{item['id']}",
-                ):
+    elif page == "Add Media":
+        section_heading("MEDIA INGESTION", "Bring your media <span style='color:#64d9ed'>into focus.</span>", "Upload a supported recording. ClipQuest will transcribe speech, identify chapters and prepare it for semantic search.", "＋")
+        left, right = st.columns([1.35, .75], gap="large")
+        with left:
+            with st.container(border=True):
+                mini_label("01 / SELECT YOUR FILE")
+                render_html('<div class="panel-title">Upload a recording</div><div class="panel-copy">Choose a video or audio file from your device. Your original file is saved in the project uploads folder.</div>')
+                uploaded_file = st.file_uploader(
+                    "Choose a video or audio file",
+                    type=["mp4", "mov", "mkv", "webm", "mpeg", "mp3", "wav", "m4a", "aac", "flac", "ogg"],
+                    key="media_uploader",
+                )
+                st.caption("MP4 · MOV · MKV · WEBM · MPEG · MP3 · WAV · M4A · AAC · FLAC · OGG")
+                language_choice = st.selectbox(
+                    "Spoken language",
+                    ["Auto-detect", "English", "Kannada", "Hindi", "Telugu", "Tamil", "Other"],
+                    key="media_language",
+                )
+                language_codes = {"English": "en", "Kannada": "kn", "Hindi": "hi", "Telugu": "te", "Tamil": "ta"}
+                language = language_codes.get(language_choice)
+                if st.button("Upload and Process  →", key="process_media", use_container_width=True, disabled=uploaded_file is None):
+                    saved_path = None
+                    saved_to_database = False
                     try:
-                        if delete_media(item["id"]):
-                            refresh_library()
-                            st.success("Media removed from the saved library.")
-                            st.rerun()
+                        with st.spinner("Saving your file..."):
+                            saved_path = save_uploaded_file(uploaded_file)
+                        with st.spinner("Transcribing speech. The first run may take longer..."):
+                            result = transcribe_media(saved_path, language=language)
+                        segments = result.get("segments", [])
+                        chapters = create_chapters(segments)
+                        save_media(
+                            name=uploaded_file.name,
+                            file_path=str(saved_path),
+                            language=result.get("language", "Unknown"),
+                            transcript=result.get("text", ""),
+                            chapters=chapters,
+                            segments=segments,
+                        )
+                        saved_to_database = True
+                        refresh_library()
+                        st.session_state.search_indexes.clear()
+                        st.success("Processing complete!")
+                        a, b, c = st.columns(3)
+                        a.metric("Language", result.get("language", "Unknown"))
+                        b.metric("Transcript characters", len(result.get("text", "")))
+                        c.metric("Chapters created", len(chapters))
+                        with st.expander("View full transcript"):
+                            st.write(result.get("text", "") or "No speech detected.")
+                        st.subheader("Automatic chapters")
+                        if chapters:
+                            for chapter in chapters:
+                                st.markdown(f"**{format_timestamp(chapter['start'])} — {chapter.get('title', 'Chapter')}**")
+                                st.write(chapter.get("text", ""))
                         else:
-                            st.warning("Media record was not found.")
-
+                            st.info("No chapters were created for this media.")
                     except Exception as error:
-                        st.error(f"Could not delete media: {error}")
+                        st.error(f"Processing failed: {error}")
+                        st.caption("Check the terminal for details and try a short supported file.")
+                        if saved_path is not None and not saved_to_database:
+                            try:
+                                Path(saved_path).unlink(missing_ok=True)
+                            except OSError:
+                                pass
+        with right:
+            render_html("""
+            <div class="panel" style="margin-bottom:16px;">
+              <div class="panel-kicker">WHAT HAPPENS NEXT</div>
+              <div class="panel-title">Your media workflow</div>
+              <div class="panel-soft" style="margin-top:14px;"><b style="color:#69d9ed;">01</b><div class="panel-title" style="font-size:14px;">Save media</div><div class="panel-copy">Keep the original file in your project.</div></div>
+              <div class="panel-soft" style="margin-top:10px;"><b style="color:#69d9ed;">02</b><div class="panel-title" style="font-size:14px;">Transcribe speech</div><div class="panel-copy">Convert spoken content into searchable text.</div></div>
+              <div class="panel-soft" style="margin-top:10px;"><b style="color:#69d9ed;">03</b><div class="panel-title" style="font-size:14px;">Create chapters</div><div class="panel-copy">Organize the recording into meaningful sections.</div></div>
+            </div>
+            <div class="panel">
+              <div class="panel-kicker">SUPPORTED INPUT</div><div class="panel-title">Video + audio</div>
+              <div class="panel-copy">The upload flow supports common video and audio formats. Processing time depends on file length and your computer.</div>
+            </div>
+            """)
+        st.write("")
+        with st.container(border=True):
+            mini_label("OPTIONAL / MEDIA LINK")
+            st.markdown("**Download and process a media URL**")
 
-elif page == "Study Tools":
-    st.header("Study Tools")
+            media_url = st.text_input(
+                "Media URL",
+                placeholder="Paste a supported public video or audio URL",
+                key="media_url",
+            )
 
-    if not st.session_state.library:
-        st.info("Process a video or audio file first.")
+            url_language_choice = st.selectbox(
+                "Spoken language",
+                ["Auto-detect", "English", "Kannada", "Hindi", "Telugu", "Tamil", "Other"],
+                key="url_media_language",
+            )
 
-    else:
-        options = {
-            f"{item['name']} (ID: {item['id']})": item
-            for item in st.session_state.library
-        }
+            language_codes = {
+                "English": "en",
+                "Kannada": "kn",
+                "Hindi": "hi",
+                "Telugu": "te",
+                "Tamil": "ta",
+            }
+            url_language = language_codes.get(url_language_choice)
 
-        selected_label = st.selectbox(
-            "Choose media",
-            list(options.keys()),
-        )
-        selected_item = options[selected_label]
-        text = selected_item["text"]
+            if st.button(
+                "Download and Process  →",
+                key="process_media_url",
+                use_container_width=True,
+            ):
+                downloaded_path = None
+                saved_to_database = False
 
-        tool = st.selectbox(
-            "Choose a tool",
-            ["Summary", "Notes", "Flashcards", "Quiz"],
-        )
+                try:
+                    if not validate_media_url(media_url):
+                        st.error("Please enter a valid HTTP or HTTPS URL.")
+                    else:
+                        with st.spinner("Downloading media..."):
+                            downloaded_path = download_media_from_url(media_url)
 
-        if st.button("Generate"):
-            if not text.strip():
-                st.warning("No transcript is available for this media.")
+                        with st.spinner("Transcribing speech..."):
+                            result = transcribe_media(
+                                downloaded_path,
+                                language=url_language,
+                            )
 
-            elif tool == "Summary":
-                st.subheader("Summary")
-                st.write(generate_summary(text))
+                        segments = result.get("segments", [])
+                        chapters = create_chapters(segments)
 
-            elif tool == "Notes":
-                st.subheader("Notes")
-                for note in generate_notes(text):
-                    st.write(note)
+                        save_media(
+                            name=downloaded_path.name,
+                            file_path=str(downloaded_path),
+                            language=result.get("language", "Unknown"),
+                            transcript=result.get("text", ""),
+                            chapters=chapters,
+                            segments=segments,
+                        )
 
-            elif tool == "Flashcards":
-                st.subheader("Flashcards")
-                cards = generate_flashcards(text)
+                        saved_to_database = True
+                        refresh_library()
+                        st.session_state.search_indexes.clear()
 
-                if not cards:
-                    st.info("Not enough text to create flashcards.")
+                        st.success("URL media processed successfully!")
 
-                for number, card in enumerate(cards, start=1):
-                    with st.expander(
-                        f"Card {number}: {card['question']}"
-                    ):
-                        st.write(card["answer"])
+                        a, b, c = st.columns(3)
+                        a.metric("Language", result.get("language", "Unknown"))
+                        b.metric("Transcript characters", len(result.get("text", "")))
+                        c.metric("Chapters created", len(chapters))
 
-            elif tool == "Quiz":
-                st.subheader("Quiz")
-                questions = generate_quiz(text)
+                        with st.expander("View full transcript"):
+                            st.write(result.get("text", "") or "No speech detected.")
 
-                if not questions:
-                    st.info("Not enough text to create quiz questions.")
+                except Exception as error:
+                    st.error(f"URL processing failed: {error}")
 
-                for number, question in enumerate(questions, start=1):
-                    st.markdown(
-                        f"**Question {number}:** {question['question']}"
-                    )
-                    with st.expander("Reveal answer"):
-                        st.write(question["answer"])
+                    if downloaded_path is not None and not saved_to_database:
+                        downloaded_path.unlink(missing_ok=True)
 
-elif page == "Settings":
-    st.header("Settings")
-    st.write("ClipQuest runs locally in your Python environment.")
-    st.write("Uploaded files are stored in the project's data/uploads folder.")
-    st.write("Media details are stored in the local SQLite database.")
-    st.caption(
-        "Deleting a library record does not automatically delete "
-        "the original uploaded file."
-    )
+    # -----------------------------------------------------
+    # DEEP SEARCH — QUERY + MATCH CARDS
+    # -----------------------------------------------------
+
+    elif page == "Deep Search":
+        section_heading("DISCOVER BY MEANING", "Find the moment <span style='color:#64d9ed'>that matters.</span>", "Search across your saved media using a question, phrase or topic. Results include timestamps so you can jump straight to the relevant section.", "⌕")
+        with st.container(border=True):
+            mini_label("ASK YOUR MEDIA")
+            query_col, button_col = st.columns([5, 1])
+            with query_col:
+                query = st.text_input("Ask a question", placeholder="e.g. What are the stages of the writing process?", key="deep_search_query", label_visibility="collapsed")
+            with button_col:
+                search_clicked = st.button("Search  ↗", key="deep_search_button", use_container_width=True)
+            render_html('<div class="panel-copy">Tip: ask a complete question or search for a specific concept discussed in your recording.</div>')
+
+        if search_clicked:
+            st.session_state.segment_view = None
+            st.session_state.search_results = []
+            if not query.strip():
+                st.session_state.search_status = "empty_query"
+            elif not st.session_state.library:
+                st.session_state.search_status = "empty_library"
+            else:
+                all_results = []
+                indexes = st.session_state.search_indexes
+                with st.spinner("Searching your library..."):
+                    for item in st.session_state.library:
+                        media_id = item["id"]
+                        if media_id not in indexes:
+                            full_item = load_full_media(media_id)
+                            if not full_item:
+                                continue
+                            segments = full_item["segments_list"] or full_item["chapters_list"]
+                            if not segments and full_item["transcript_text"].strip():
+                                segments = [{"start": 0, "end": 0, "text": full_item["transcript_text"]}]
+                            if not segments:
+                                continue
+                            indexes[media_id] = build_search_index(segments)
+                        results = search_segments(query, indexes[media_id], top_k=5)
+                        for result in results:
+                            all_results.append((item, result))
+
+                all_results.sort(key=lambda pair: pair[1].get("score", 0), reverse=True)
+                relevant = []
+                for item, result in all_results:
+                    semantic = result.get("semantic_score", 0)
+                    score = result.get("score", 0)
+                    if semantic >= 0.82 and score >= 0.73:
+                        relevant.append({
+                            "name": item["name"], "path": item["path"],
+                            "language": item["language"], "start": result.get("start", 0),
+                            "text": result.get("text", ""), "score": score, "semantic": semantic,
+                        })
+                st.session_state.search_results = relevant[:10]
+                st.session_state.search_status = "ok" if relevant else "none"
+
+        status = st.session_state.search_status
+        if status == "empty_query":
+            st.warning("Enter a question or search phrase first.")
+        elif status == "empty_library":
+            st.info("Your library is empty. Process a media file first.")
+        elif status == "none":
+            st.warning("No sufficiently relevant passages found. This topic may not be covered in the uploaded media.")
+        elif status == "ok":
+            st.write("")
+            mini_label(f"{len(st.session_state.search_results)} RELEVANT PASSAGES")
+            st.markdown("**Search results**")
+        for index, result in enumerate(st.session_state.search_results):
+            suffix = Path(result["path"]).suffix.lower()
+            media_icon = "🎬" if suffix in VIDEO_EXTENSIONS else "🎧"
+            with st.container(border=True):
+                top_a, top_b = st.columns([4, 1])
+                with top_a:
+                    render_html(f'<div class="result-type">{media_icon} {"VIDEO" if suffix in VIDEO_EXTENSIONS else "AUDIO"} MATCH</div><div class="result-title">{html.escape(result["name"])}</div><div class="result-meta">Language: {html.escape(str(result["language"]))}</div>')
+                with top_b:
+                    render_html(f'<div style="text-align:right;padding-top:8px;"><div class="result-time">{format_timestamp(result["start"])}</div><div class="result-meta">TIMESTAMP</div></div>')
+                render_html(f'<div class="result-body">{html.escape(result["text"])}</div><span class="score-pill">Match {result["score"]:.2f}</span><span class="score-pill">Semantic {result["semantic"]:.2f}</span>')
+                if st.button("Open this moment  →", key=f"view_segment_{index}"):
+                    st.session_state.segment_view = index
+                if st.session_state.segment_view == index:
+                    media_path = Path(result["path"])
+                    if not media_path.exists():
+                        st.warning("The saved media file could not be found.")
+                    elif media_path.suffix.lower() in VIDEO_EXTENSIONS:
+                        st.video(str(media_path), start_time=int(result["start"]))
+                    else:
+                        st.audio(str(media_path), start_time=int(result["start"]))
+
+    # -----------------------------------------------------
+    # VIDEO LIBRARY — GRID OF MEDIA CARDS
+    # -----------------------------------------------------
+
+    elif page == "Video Library":
+        section_heading("YOUR COLLECTION", "A library built around <span style='color:#64d9ed'>your learning.</span>", "Browse your saved recordings, inspect transcripts and chapters, or remove a media record from the library.", "▤")
+        if not st.session_state.library:
+            render_html('<div class="empty-state"><div class="empty-icon">▤</div><div class="empty-title">Nothing in your library yet</div><div class="empty-copy">Add your first video or audio recording to see it here.</div></div>')
+            st.button("＋  Add your first media", key="library_empty_add", on_click=open_dashboard, args=("Add Media",))
+        else:
+            count_col, search_col = st.columns([1, 2])
+            with count_col:
+                render_html(f'<div class="panel-soft"><div class="panel-kicker">COLLECTION SIZE</div><div class="metric-value">{len(st.session_state.library)}</div><div class="metric-label">Saved media items</div></div>')
+            with search_col:
+                library_filter = st.text_input("Filter library", placeholder="Search by file name...", key="library_filter")
+            filtered_items = [
+                item for item in st.session_state.library
+                if library_filter.strip().lower() in item["name"].lower()
+            ]
+            st.write("")
+            if not filtered_items:
+                st.info("No media items match that name.")
+            for start in range(0, len(filtered_items), 2):
+                cols = st.columns(2, gap="medium")
+                for col, item in zip(cols, filtered_items[start:start + 2]):
+                    with col:
+                        suffix = Path(item["path"]).suffix.lower()
+                        icon = "🎬" if suffix in VIDEO_EXTENSIONS else "🎧"
+                        render_html(f'<div class="library-card"><div class="library-icon">{icon}</div><div class="library-name">{html.escape(item["name"])}</div><div class="library-meta">{html.escape(item["language"])} &nbsp;·&nbsp; {len(item["chapters"])} chapters</div></div>')
+                        with st.expander("Explore media details"):
+                            st.caption(f"Saved path: {item['path']}")
+                            st.markdown(f"**Chapters:** {len(item['chapters'])}")
+                            if item["chapters"]:
+                                for chapter in item["chapters"][:8]:
+                                    st.markdown(f"- **{format_timestamp(chapter.get('start', 0))}** — {chapter.get('title', 'Chapter')}")
+                            if st.button("Load transcript", key=f"transcript_{item['id']}", use_container_width=True):
+                                full_item = load_full_media(item["id"])
+                                transcript = full_item["transcript_text"] if full_item else ""
+                                if transcript.strip():
+                                    st.text_area("Transcript", transcript, height=220, key=f"transcript_text_{item['id']}")
+                                else:
+                                    st.info("No transcript is available for this media.")
+                            if st.button("Delete media record", key=f"delete_{item['id']}", use_container_width=True):
+                                try:
+                                    existing = get_media_by_id(item["id"])
+                                    if existing:
+                                        delete_media(item["id"])
+                                        st.session_state.search_indexes.pop(item["id"], None)
+                                        st.session_state.search_results = []
+                                        refresh_library()
+                                        st.success("Media record removed. The original uploaded file has been kept.")
+                                        st.rerun()
+                                    else:
+                                        st.warning("Media record was not found.")
+                                except Exception as error:
+                                    st.error(f"Could not delete media: {error}")
+
+    # -----------------------------------------------------
+    # STUDY TOOLS — SELECTOR + OUTPUT WORKSPACE
+    # -----------------------------------------------------
+
+    elif page == "Study Tools":
+        section_heading("LEARNING STUDIO", "Turn information into <span style='color:#64d9ed'>understanding.</span>", "Choose a recording and create learning material from its transcript. Your generated output appears below the controls.", "✎")
+        if not st.session_state.library:
+            render_html('<div class="empty-state"><div class="empty-icon">✦</div><div class="empty-title">Your learning studio is waiting</div><div class="empty-copy">Process a video or audio file first. Its transcript will become the source for your study tools.</div></div>')
+            st.button("＋  Add media", key="study_empty_add", on_click=open_dashboard, args=("Add Media",))
+        else:
+            left, right = st.columns([1, 1], gap="large")
+            options = {f"{item['name']} (ID: {item['id']})": item for item in st.session_state.library}
+            with left:
+                with st.container(border=True):
+                    mini_label("01 / SOURCE")
+                    selected_label = st.selectbox("Choose a media file", list(options.keys()), key="study_media_choice")
+                    selected_item = options[selected_label]
+                    mini_label("02 / LEARNING FORMAT")
+                    tool_choice = st.selectbox("Choose a tool", ["Summary", "Notes", "Flashcards", "Quiz"], key="study_tool_choice")
+                    descriptions = {
+                        "Summary": "A concise overview of the main ideas.",
+                        "Notes": "Organized points for revision.",
+                        "Flashcards": "Question-and-answer cards for recall.",
+                        "Quiz": "Questions to test your understanding.",
+                    }
+                    render_html(f'<div class="panel-soft" style="margin-top:12px;"><div class="panel-kicker">SELECTED FORMAT</div><div class="panel-title">{tool_choice}</div><div class="panel-copy">{descriptions[tool_choice]}</div></div>')
+                    if st.button("Generate learning material  →", key="study_generate", use_container_width=True):
+                        full_item = load_full_media(selected_item["id"])
+                        transcript = full_item["transcript_text"] if full_item else ""
+                        if not transcript.strip():
+                            st.warning("No transcript is available for this media.")
+                        else:
+                            with st.spinner(f"Generating {tool_choice.lower()}..."):
+                                if tool_choice == "Summary":
+                                    output = generate_summary(transcript)
+                                elif tool_choice == "Notes":
+                                    output = generate_notes(transcript)
+                                elif tool_choice == "Flashcards":
+                                    output = generate_flashcards(transcript)
+                                else:
+                                    output = generate_quiz(transcript)
+                            st.session_state.generated_output = {
+                                "media_id": selected_item["id"], "tool": tool_choice, "output": output,
+                            }
+            with right:
+                render_html("""
+                <div class="panel" style="height:100%;">
+                  <div class="panel-kicker">STUDY WORKFLOW</div>
+                  <div class="panel-title">Learn actively, not passively.</div>
+                  <div class="panel-copy">Use a generated summary to review the big picture, notes to revise key details, flashcards to practice recall and quizzes to check understanding.</div>
+                  <div class="panel-soft" style="margin-top:18px;"><div style="color:#68d9ed;font-size:12px;font-weight:800;">✦ TIP</div><div class="panel-copy" style="margin-top:6px;">Choose a clear recording with a useful transcript for better study results.</div></div>
+                </div>
+                """)
+            generated = st.session_state.generated_output
+            if generated and generated["media_id"] == selected_item["id"] and generated["tool"] == tool_choice:
+                st.write("")
+                with st.container(border=True):
+                    mini_label("GENERATED OUTPUT")
+                    st.markdown(f"### {tool_choice}")
+                    output = generated["output"]
+                    if tool_choice == "Summary":
+                        st.write(output if output else "No summary could be generated.")
+                    elif tool_choice == "Notes":
+                        if not output:
+                            st.info("No notes could be generated.")
+                        elif isinstance(output, (list, tuple)):
+                            for note in output:
+                                st.markdown(f"- {note}")
+                        else:
+                            st.write(output)
+                    elif tool_choice == "Flashcards":
+                        if not output:
+                            st.info("Not enough text to create flashcards.")
+                        else:
+                            for number, card in enumerate(output, start=1):
+                                with st.expander(f"Card {number}: {card.get('question', 'Question')}"):
+                                    st.write(card.get("answer", ""))
+                    else:
+                        if not output:
+                            st.info("Not enough text to create quiz questions.")
+                        else:
+                            for number, question in enumerate(output, start=1):
+                                st.markdown(f"**Question {number}:** {question.get('question', '')}")
+                                with st.expander("Reveal answer"):
+                                    st.write(question.get("answer", ""))
+
+    # -----------------------------------------------------
+    # SETTINGS — ORGANIZED SETTINGS PANELS
+    # -----------------------------------------------------
+
+    elif page == "Settings":
+        section_heading("WORKSPACE PREFERENCES", "Your ClipQuest <span style='color:#64d9ed'>workspace.</span>", "Review where your media is stored and manage the current demo account.", "⚙")
+        left, right = st.columns([1, 1], gap="large")
+        with left:
+            with st.container(border=True):
+                mini_label("STORAGE")
+                st.markdown("**Local project storage**")
+                render_html('<div class="panel-copy">Your uploaded media files are saved inside the project’s <b style="color:#d9efff;">data/uploads</b> folder.</div>')
+                st.code("data/uploads", language="text")
+                st.markdown("**Media database**")
+                render_html('<div class="panel-copy">Media details, transcripts, chapters and segments are stored in the local SQLite database.</div>')
+                st.code("data/clipquest.db", language="text")
+                st.caption("Deleting a library record does not automatically delete the original uploaded file.")
+        with right:
+            with st.container(border=True):
+                mini_label("ACCOUNT")
+                render_html(f'<div class="profile-card"><div class="avatar">{html.escape((st.session_state.demo_name or "C")[:1].upper())}</div><div><div class="profile-name">{html.escape(st.session_state.demo_name or "ClipQuest User")}</div><div class="profile-email">{html.escape(st.session_state.demo_email or "-")}</div></div></div>')
+                st.markdown("**Authentication status**")
+                st.caption("This version uses temporary demo authentication. Accounts do not persist after the Streamlit session ends.")
+                st.button("Logout from ClipQuest", key="settings_logout", use_container_width=True, on_click=logout)
+        with st.container(border=True):
+            mini_label("CURRENT BUILD")
+            st.markdown("**ClipQuest · Local development version**")
+            st.caption("Google OAuth sign-in and direct downloading from media URLs are not configured. The media URL field currently validates URL format only.")
+
+    # Dashboard footer and exit action
+    st.write("")
+    exit_col, _ = st.columns([1, 4])
+    with exit_col:
+        st.button("⏻  Exit ClipQuest", key="dashboard_exit", use_container_width=True, on_click=exit_app)
+    show_footer()
+

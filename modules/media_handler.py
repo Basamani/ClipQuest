@@ -6,8 +6,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 UPLOAD_FOLDER = PROJECT_ROOT / "data" / "uploads"
 
 ALLOWED_EXTENSIONS = {
-    ".mp4", ".mov", ".mkv", ".webm",
-    ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"
+    ".mp4", ".mov", ".mkv", ".webm", ".m4v",
+    ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg",".mpeg"
 }
 
 MAX_UPLOAD_SIZE_MB = 500
@@ -22,20 +22,17 @@ def save_uploaded_file(uploaded_file):
     extension = Path(original_name).suffix.lower()
 
     if extension not in ALLOWED_EXTENSIONS:
-        raise ValueError(
-            "Unsupported file format. Please choose a supported video or audio file."
-        )
+        raise ValueError("Unsupported video or audio format.")
 
-    file_size = getattr(uploaded_file, "size", None)
     max_size = MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    file_size = getattr(uploaded_file, "size", None)
 
     if file_size is not None and file_size > max_size:
         raise ValueError(
-            f"File is too large. Maximum allowed size is {MAX_UPLOAD_SIZE_MB} MB."
+            f"File is too large. Maximum size is {MAX_UPLOAD_SIZE_MB} MB."
         )
 
     UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
-
     destination = UPLOAD_FOLDER / f"{uuid.uuid4().hex}{extension}"
 
     try:
@@ -47,13 +44,11 @@ def save_uploaded_file(uploaded_file):
                 output_file.write(chunk)
 
         if destination.stat().st_size == 0:
-            destination.unlink(missing_ok=True)
             raise ValueError("The selected file is empty.")
 
         if destination.stat().st_size > max_size:
-            destination.unlink(missing_ok=True)
             raise ValueError(
-                f"File is too large. Maximum allowed size is {MAX_UPLOAD_SIZE_MB} MB."
+                f"File is too large. Maximum size is {MAX_UPLOAD_SIZE_MB} MB."
             )
 
         return destination
@@ -64,10 +59,7 @@ def save_uploaded_file(uploaded_file):
 
 
 def validate_media_url(url):
-    """
-    Check basic URL structure only.
-    This function does not download or verify the media.
-    """
+    """Check basic URL structure."""
     if not isinstance(url, str):
         return False
 
@@ -86,3 +78,78 @@ def validate_media_url(url):
         )
     except ValueError:
         return False
+
+
+def download_media_from_url(url):
+    """Download a supported public media URL using yt-dlp."""
+    if not validate_media_url(url):
+        raise ValueError("Enter a valid HTTP or HTTPS media URL.")
+
+    try:
+        import yt_dlp
+    except ImportError as error:
+        raise RuntimeError(
+            "yt-dlp is not installed. Run: pip install yt-dlp"
+        ) from error
+
+    UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
+
+    unique_name = uuid.uuid4().hex
+    output_template = str(UPLOAD_FOLDER / f"{unique_name}.%(ext)s")
+    max_size = MAX_UPLOAD_SIZE_MB * 1024 * 1024
+
+    options = {
+    "format": "bestvideo*+bestaudio/best",
+    "merge_output_format": "mp4",
+    "outtmpl": output_template,
+    "noplaylist": True,
+    "quiet": True,
+    "no_warnings": True,
+    "restrictfilenames": True,
+    "socket_timeout": 60,
+    "max_filesize": max_size,
+    "retries": 10,
+    "fragment_retries": 10,
+    "extractor_retries": 5,
+    "concurrent_fragment_downloads": 1,
+}
+
+    try:
+        with yt_dlp.YoutubeDL(options) as downloader:
+            info = downloader.extract_info(url, download=True)
+
+            downloaded_path = Path(downloader.prepare_filename(info))
+
+            if not downloaded_path.exists():
+                requested = info.get("requested_downloads") or []
+                if requested and requested[0].get("filepath"):
+                    downloaded_path = Path(requested[0]["filepath"])
+
+            if not downloaded_path.exists():
+                candidates = list(UPLOAD_FOLDER.glob(f"{unique_name}.*"))
+                if candidates:
+                    downloaded_path = candidates[0]
+
+        if not downloaded_path.exists():
+            raise RuntimeError("The downloaded media file could not be found.")
+
+        if downloaded_path.suffix.lower() not in ALLOWED_EXTENSIONS:
+            downloaded_path.unlink(missing_ok=True)
+            raise ValueError("The downloaded media format is not supported.")
+
+        if downloaded_path.stat().st_size == 0:
+            downloaded_path.unlink(missing_ok=True)
+            raise ValueError("The downloaded media file is empty.")
+
+        if downloaded_path.stat().st_size > max_size:
+            downloaded_path.unlink(missing_ok=True)
+            raise ValueError(
+                f"Downloaded file exceeds {MAX_UPLOAD_SIZE_MB} MB."
+            )
+
+        return downloaded_path
+
+    except Exception:
+        for partial_file in UPLOAD_FOLDER.glob(f"{unique_name}.*"):
+            partial_file.unlink(missing_ok=True)
+        raise
