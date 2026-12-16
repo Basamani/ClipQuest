@@ -36,7 +36,7 @@ st.set_page_config(
     page_title="ClipQuest | Media Intelligence Workspace",
     page_icon="🎬",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
 
@@ -761,9 +761,21 @@ h1,h2,h3,h4,h5,p,label,.stMarkdown,[data-testid="stMarkdownContainer"] { color:#
 .stButton > button:hover { background:linear-gradient(110deg,#1f55c8,#066579) !important; border-color:#8ceaf0 !important; transform:translateY(-1px) !important; }
 .st-key-landing_get_started button,.st-key-auth_signin button,.st-key-auth_signup button,.st-key-auth_choice_back button,.st-key-signup_back button,.st-key-signin_back button,.st-key-signup_back_landing button,.st-key-signin_back_landing button,.st-key-welcome_back button,.st-key-enter_clipquest button,.st-key-dashboard_back_home button,.st-key-exit_restart button,.st-key-signup_submit button,.st-key-signin_submit button { min-height:52px !important; color:#ffffff !important; font-size:15px !important; font-weight:900 !important; background:linear-gradient(110deg,#2869e8,#087f9b) !important; border:1px solid rgba(125,232,239,.7) !important; box-shadow:0 10px 28px rgba(27,111,216,.35) !important; }
 .st-key-landing_get_started button p,.st-key-auth_signin button p,.st-key-auth_signup button p,.st-key-enter_clipquest button p { color:#ffffff !important; }
-section[data-testid="stSidebar"] { display:block !important; visibility:visible !important; width:270px !important; min-width:270px !important; background:linear-gradient(180deg,#061326 0%,#0b2340 100%) !important; border-right:1px solid rgba(110,200,225,.25) !important; transform:none !important; margin-left:0 !important; }
-section[data-testid="stSidebar"][aria-expanded="false"] { display:block !important; visibility:visible !important; width:270px !important; min-width:270px !important; transform:none !important; margin-left:0 !important; }
-section[data-testid="stSidebar"] > div { width:270px !important; min-width:270px !important; padding:1.2rem .9rem !important; }
+section[data-testid="stSidebar"] {
+  background:linear-gradient(180deg,#061326 0%,#0b2340 100%) !important;
+  border-right:1px solid rgba(110,200,225,.25) !important;
+}
+section[data-testid="stSidebar"] > div {
+  padding:1.2rem .9rem !important;
+}
+/* Keep Streamlit's native sidebar collapse/expand behavior on phones. */
+@media (max-width: 768px) {
+  .block-container { padding:1rem .85rem 2rem !important; }
+  section[data-testid="stSidebar"] { min-width:0 !important; }
+  section[data-testid="stSidebar"] > div { width:auto !important; min-width:0 !important; }
+  .workspace-grid, .workspace-intro, .auth-layout, .welcome-layout { grid-template-columns:1fr !important; }
+  .stButton > button { min-height:46px !important; }
+}
 section[data-testid="stSidebar"] .stButton > button { width:100% !important; min-height:47px !important; justify-content:flex-start !important; text-align:left !important; color:#eef7ff !important; background:rgba(255,255,255,.07) !important; border:1px solid rgba(135,195,225,.18) !important; box-shadow:none !important; }
 section[data-testid="stSidebar"] .stButton > button p { color:#eef7ff !important; }
 section[data-testid="stSidebar"] .stButton > button:hover { background:rgba(43,119,174,.35) !important; border-color:#57d3df !important; }
