@@ -8,5 +8,5 @@ opencv-python-headless
 Pillow
 pypdf
 youtube-transcript-api
-yt-dlp
+yt-dlp[default]
 imageio-ffmpeg
