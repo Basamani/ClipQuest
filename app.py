@@ -566,14 +566,10 @@ h1,h2,h3,h4,p,label,.stMarkdown { color:#20243a; }
 .welcome-step { border-bottom-color:rgba(255,255,255,.13) !important; }
 .welcome-step-num { background:rgba(255,255,255,.13) !important; color:#d9d2ff !important; }
 
-/* Sidebar: keep a visible, full-width navigation rail */
+/* Sidebar styling without overriding Streamlit's responsive width */
 section[data-testid="stSidebar"] {
   background:linear-gradient(180deg,#24233f 0%,#302d55 100%) !important;
   border-right:1px solid #45416f !important;
-  min-width:265px !important;
-}
-section[data-testid="stSidebar"][aria-expanded="false"] {
-  min-width:265px !important; width:265px !important; margin-left:0 !important;
 }
 section[data-testid="stSidebar"] > div { padding:1.2rem .9rem !important; }
 section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p { color:#e6e4f5 !important; }
@@ -769,10 +765,11 @@ section[data-testid="stSidebar"] {
 section[data-testid="stSidebar"] > div {
   padding:1.2rem .9rem !important;
 }
-/* Keep Streamlit's native mobile sidebar toggle reachable above the page. */
+/* Keep Streamlit's native sidebar controls available on desktop and mobile. */
 [data-testid="stSidebarCollapsedControl"],
-[data-testid="stSidebarCollapseButton"] {
-  display:flex !important;
+[data-testid="stSidebarCollapseButton"],
+header[data-testid="stHeader"] button[kind="header"],
+header[data-testid="stHeader"] button[data-testid="stBaseButton-header"] {
   visibility:visible !important;
   opacity:1 !important;
   pointer-events:auto !important;
