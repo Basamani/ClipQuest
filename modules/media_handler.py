@@ -7,7 +7,7 @@ UPLOAD_FOLDER = PROJECT_ROOT / "data" / "uploads"
 
 ALLOWED_EXTENSIONS = {
     ".mp4", ".mov", ".mkv", ".webm", ".m4v",
-    ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg",".mpeg"
+    ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".mpeg"
 }
 
 MAX_UPLOAD_SIZE_MB = 500
@@ -70,7 +70,6 @@ def validate_media_url(url):
 
     try:
         parsed = urlparse(url)
-
         return (
             parsed.scheme in {"http", "https"}
             and bool(parsed.netloc)
@@ -99,31 +98,45 @@ def download_media_from_url(url):
     max_size = MAX_UPLOAD_SIZE_MB * 1024 * 1024
 
     options = {
-    "format": "bestvideo*+bestaudio/best",
-    "merge_output_format": "mp4",
-    "outtmpl": output_template,
-    "noplaylist": True,
-    "quiet": True,
-    "no_warnings": True,
-    "restrictfilenames": True,
-    "socket_timeout": 60,
-    "max_filesize": max_size,
-    "retries": 10,
-    "fragment_retries": 10,
-    "extractor_retries": 5,
-    "concurrent_fragment_downloads": 1,
-}
+        "format": "bestvideo*+bestaudio/best",
+        "merge_output_format": "mp4",
+        "outtmpl": output_template,
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "restrictfilenames": True,
+        "socket_timeout": 60,
+        "max_filesize": max_size,
+        "retries": 10,
+        "fragment_retries": 10,
+        "extractor_retries": 5,
+        "concurrent_fragment_downloads": 1,
+        "http_headers": {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    }
 
     try:
         with yt_dlp.YoutubeDL(options) as downloader:
             info = downloader.extract_info(url, download=True)
 
+            if not info:
+                raise RuntimeError("Could not retrieve media information.")
+
             downloaded_path = Path(downloader.prepare_filename(info))
 
             if not downloaded_path.exists():
                 requested = info.get("requested_downloads") or []
-                if requested and requested[0].get("filepath"):
-                    downloaded_path = Path(requested[0]["filepath"])
+                for item in requested:
+                    filepath = item.get("filepath")
+                    if filepath and Path(filepath).exists():
+                        downloaded_path = Path(filepath)
+                        break
 
             if not downloaded_path.exists():
                 candidates = list(UPLOAD_FOLDER.glob(f"{unique_name}.*"))
