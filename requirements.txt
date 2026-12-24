@@ -1,6 +1,7 @@
 streamlit
 python-dotenv
 faster-whisper
+av<19
 sentence-transformers
 numpy
 scikit-learn

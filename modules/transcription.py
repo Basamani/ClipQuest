@@ -1,29 +1,70 @@
+import os
+import re
 from pathlib import Path
 import time
 
-_model = None
+DEFAULT_MODEL = "large-v3-turbo"
+ENGLISH_MODEL = "tiny"
+INDIC_NATIVE_SCRIPT_LANGUAGES = {"kn", "te", "hi", "ta"}
+LOW_CONFIDENCE_THRESHOLD = 0.80
+INDIC_VAD_PARAMETERS = {
+    "min_silence_duration_ms": 500,
+    "max_speech_duration_s": 15.0,
+}
+
+_models = {}
 
 
-def get_model():
-    """Load the speech transcription model only once."""
-    global _model
+def sanitize_transcript_text(text):
+    """Remove genuine UTF-8 replacement characters without altering valid script."""
+    if not text:
+        return ""
+    cleaned = text.replace("\ufffd", "")
+    cleaned = re.sub(r" {2,}", " ", cleaned)
+    return cleaned.strip()
 
-    if _model is None:
+
+def select_model_name(language=None):
+    """Select the Whisper model based on the spoken language code."""
+    if language == "en":
+        return ENGLISH_MODEL
+    if language in INDIC_NATIVE_SCRIPT_LANGUAGES:
+        return DEFAULT_MODEL
+    return DEFAULT_MODEL
+
+
+def get_model(model_name=DEFAULT_MODEL):
+    """Load and cache the requested speech transcription model once per name."""
+    if model_name not in _models:
         from faster_whisper import WhisperModel
 
-        print("Loading Faster-Whisper model...")
-
-        _model = WhisperModel(
-            "tiny",
-            device="cpu",
-            compute_type="int8",
-            cpu_threads=4,
-            num_workers=1
+        cpu_threads = min(8, os.cpu_count() or 4)
+        print(
+            f"Loading Faster-Whisper model ({model_name}, cpu_threads={cpu_threads})..."
         )
 
-        print("Speech model loaded successfully.")
+        # Prefer the local Hugging Face cache so cached models are never re-downloaded.
+        try:
+            _models[model_name] = WhisperModel(
+                model_name,
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=cpu_threads,
+                num_workers=1,
+                local_files_only=True,
+            )
+        except (OSError, RuntimeError, ValueError):
+            _models[model_name] = WhisperModel(
+                model_name,
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=cpu_threads,
+                num_workers=1,
+            )
 
-    return _model
+        print(f"Speech model '{model_name}' loaded successfully.")
+
+    return _models[model_name]
 
 
 def transcribe_media(file_path, language=None, progress_callback=None):
@@ -53,7 +94,9 @@ def transcribe_media(file_path, language=None, progress_callback=None):
             language = None
 
     try:
-        # Step 1: Load model
+        # Step 1: Load model for selected language
+        model_name = select_model_name(language)
+
         if progress_callback:
             progress_callback(
                 0.02,
@@ -61,9 +104,14 @@ def transcribe_media(file_path, language=None, progress_callback=None):
             )
 
         model_start = time.time()
-        model = get_model()
+        model = get_model(model_name)
         model_load_time = time.time() - model_start
 
+        print(
+            f"MODEL SELECTED: {model_name} | "
+            f"LANGUAGE: {language or 'auto-detect'} | "
+            f"TASK: transcribe"
+        )
         print(
             f"MODEL LOADING TIME: {model_load_time:.2f} seconds"
         )
@@ -76,12 +124,20 @@ def transcribe_media(file_path, language=None, progress_callback=None):
             )
 
         transcription_start = time.time()
+        is_indic_language = language in INDIC_NATIVE_SCRIPT_LANGUAGES
+        transcribe_kwargs = {
+            "language": language,
+            "task": "transcribe",
+            "beam_size": 1,
+            "vad_filter": True,
+        }
+        if is_indic_language:
+            transcribe_kwargs["condition_on_previous_text"] = False
+            transcribe_kwargs["vad_parameters"] = dict(INDIC_VAD_PARAMETERS)
 
         segments, info = model.transcribe(
             str(path),
-            language=language,
-            beam_size=1,
-            vad_filter=True
+            **transcribe_kwargs,
         )
 
         results = []
@@ -90,7 +146,7 @@ def transcribe_media(file_path, language=None, progress_callback=None):
         # Step 3: Process transcription segments
         for segment in segments:
 
-            text = segment.text.strip()
+            text = sanitize_transcript_text(segment.text)
 
             if text:
                 results.append({
@@ -116,15 +172,23 @@ def transcribe_media(file_path, language=None, progress_callback=None):
         )
 
         # Step 4: Combine transcript
-        transcript = " ".join(
-            item["text"] for item in results
+        transcript = sanitize_transcript_text(
+            " ".join(item["text"] for item in results)
         )
 
         total_time = time.time() - total_start
+        language_auto_detected = language is None
+        low_confidence = bool(
+            language_auto_detected
+            and info.language_probability < LOW_CONFIDENCE_THRESHOLD
+        )
 
         print("--------------------------------")
         print("CLIPQUEST PROCESSING REPORT")
         print("--------------------------------")
+        print(
+            f"Model used: {model_name}"
+        )
         print(
             f"Media duration: {duration:.2f} seconds"
         )
@@ -135,6 +199,16 @@ def transcribe_media(file_path, language=None, progress_callback=None):
             f"Language confidence: "
             f"{info.language_probability:.3f}"
         )
+        if is_indic_language:
+            print(
+                f"Indic decoding: condition_on_previous_text=False | "
+                f"vad_parameters={INDIC_VAD_PARAMETERS}"
+            )
+        if low_confidence:
+            print(
+                "WARNING: Low auto-detect confidence. "
+                "Select the spoken language explicitly for accurate native-script transcription."
+            )
         print(
             f"Transcript segments: {len(results)}"
         )
@@ -160,6 +234,13 @@ def transcribe_media(file_path, language=None, progress_callback=None):
             "language_probability": round(
                 info.language_probability, 3
             ),
+            "language_auto_detected": language_auto_detected,
+            "low_confidence": low_confidence,
+            "model": model_name,
+            "duration": round(duration, 2),
+            "model_load_time": round(model_load_time, 2),
+            "transcription_time": round(transcription_time, 2),
+            "processing_time": round(total_time, 2),
             "segments": results,
             "text": transcript
         }

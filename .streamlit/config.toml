@@ -1,0 +1,14 @@
+[server]
+# Stops Streamlit from watching every file (big speed-up when data/uploads is large)
+fileWatcherType = "none"
+runOnSave = false
+
+[client]
+# Removes the Deploy button and 3-dot menu
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "dark"

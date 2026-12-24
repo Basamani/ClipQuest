@@ -1,3 +1,4 @@
+import hashlib
 import re
 import unicodedata
 from collections import Counter
@@ -227,21 +228,115 @@ def generate_flashcards(text, max_cards=10):
     return cards
 
 
-def generate_quiz(text, max_questions=5):
-    """Generate basic fill-in-the-blank quiz questions."""
+def _script_bucket(word):
+    """Identify the primary script family so distractors stay in the same script."""
+    for char in word:
+        if unicodedata.category(char).startswith("L"):
+            code = ord(char)
+            if code < 128:
+                return "latin"
+            return code // 128
+    return "other"
+
+
+def _select_distractors(answer, sentence, sentence_index, candidate_entries, needed=3):
+    """Select up to `needed` distinct, script-matched, context-nearby distractors."""
+    answer_cf = answer.casefold()
+    answer_bucket = _script_bucket(answer)
+    answer_len = len(answer)
+    sentence_words_cf = {w.casefold() for w in _unicode_words(sentence)}
+
+    scored = []
+    seen = {answer_cf}
+    for word, src_idx, bucket in candidate_entries:
+        word_cf = word.casefold()
+        if word_cf in seen or word_cf in sentence_words_cf:
+            continue
+        if bucket != answer_bucket:
+            continue
+        seen.add(word_cf)
+        distance = abs(src_idx - sentence_index)
+        length_diff = abs(len(word) - answer_len)
+        # Prefer nearby sentences (topical relevance) and comparable word length.
+        scored.append((distance, length_diff, src_idx, word))
+
+    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3].casefold()))
+    return [item[3] for item in scored[:needed]]
+
+
+def _deterministic_shuffle(items, seed_text):
+    """Order options consistently across Streamlit reruns without global randomness."""
+    return sorted(
+        items,
+        key=lambda word: hashlib.sha256(f"{seed_text}:{word}".encode("utf-8")).hexdigest(),
+    )
+
+
+def generate_quiz(text, max_questions=10):
+    """Generate up to `max_questions` 4-option (A-D) MCQs from transcript sentences.
+
+    Returns an empty list if the transcript cannot supply four distinct options
+    per question without duplicating or inventing choices.
+    """
     sentences = _sentences(text)
-    questions = []
+    if not sentences:
+        return []
 
     try:
         max_questions = max(1, int(max_questions))
     except (TypeError, ValueError):
-        max_questions = 5
+        max_questions = 10
 
-    for sentence in sentences:
-        question = _create_question(sentence)
+    # Collect unique keyword candidates across the transcript with source sentence index.
+    candidate_entries = []
+    seen_global = set()
+    for src_idx, sentence in enumerate(sentences):
+        for word in _keywords(sentence):
+            word_cf = word.casefold()
+            if word_cf not in seen_global:
+                seen_global.add(word_cf)
+                candidate_entries.append((word, src_idx, _script_bucket(word)))
 
-        if question:
-            questions.append(question)
+    if len(candidate_entries) < 4:
+        return []
+
+    questions = []
+    letters = ("A", "B", "C", "D")
+
+    for src_idx, sentence in enumerate(sentences):
+        base = _create_question(sentence)
+        if not base:
+            continue
+
+        answer = base["answer"]
+        distractors = _select_distractors(
+            answer=answer,
+            sentence=sentence,
+            sentence_index=src_idx,
+            candidate_entries=candidate_entries,
+            needed=3,
+        )
+        # Never duplicate or invent options just to fill A-D.
+        if len(distractors) < 3:
+            continue
+
+        choices = _deterministic_shuffle(
+            [answer, *distractors],
+            seed_text=f"{src_idx}:{base['question']}",
+        )
+        options = dict(zip(letters, choices))
+        correct_letter = next(
+            letter for letter, choice in options.items()
+            if choice == answer
+        )
+
+        questions.append({
+            "question": base["question"],
+            "answer": answer,
+            "options": options,
+            "correct": correct_letter,
+            "explanation": sentence,
+        })
 
         if len(questions) >= max_questions:
             break
