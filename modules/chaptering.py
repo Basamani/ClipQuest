@@ -1,5 +1,24 @@
-import re
 import math
+import unicodedata
+
+
+def _extract_words(text):
+    """Split text into words without breaking Indic vowel signs or combining marks."""
+    words = []
+    for token in str(text or "").split():
+        start = 0
+        end = len(token)
+        while start < end and unicodedata.category(token[start])[0] in {"P", "S"}:
+            start += 1
+        while end > start and unicodedata.category(token[end - 1])[0] in {"P", "S"}:
+            end -= 1
+        cleaned = token[start:end]
+        if cleaned and any(
+            unicodedata.category(char)[0] in {"L", "M", "N"}
+            for char in cleaned
+        ):
+            words.append(cleaned)
+    return words
 
 
 def create_chapters(segments, max_gap=8.0, max_duration=90.0):
@@ -85,7 +104,7 @@ def _make_chapter(segments, number):
         segment["text"] for segment in segments
     ).strip()
 
-    words = re.findall(r"\b[\w'-]+\b", text)
+    words = _extract_words(text)
     title = " ".join(words[:7]) or f"Chapter {number}"
 
     if len(words) > 7:

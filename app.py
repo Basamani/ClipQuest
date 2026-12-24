@@ -11,6 +11,12 @@ from modules.database import (
     get_media_list,
     get_media_by_id,
     delete_media,
+    save_demo_session,
+    start_demo_access,
+    get_demo_session,
+    verify_demo_credentials,
+    set_demo_session_logged_in,
+    update_demo_dashboard_page,
 )
 from modules.media_handler import (
     save_uploaded_file,
@@ -70,11 +76,35 @@ DEFAULTS = {
     "library": [],
     "stats": {},
     "generated_output": None,
+    "last_upload_result": None,
+    "last_url_result": None,
+    "quiz_answers": {},
+    "quiz_submitted": False,
+    "quiz_filter": "All",
+    "media_source_tab": "upload",
 }
 
 for key, value in DEFAULTS.items():
     if key not in st.session_state:
         st.session_state[key] = value
+
+if not st.session_state.get("_session_restored"):
+    saved_session = get_demo_session()
+    if saved_session:
+        if saved_session.get("logged_in") and saved_session.get("is_demo"):
+            st.session_state.demo_name = "Demo User"
+            st.session_state.demo_email = "demo@clipquest.local"
+            st.session_state.logged_in = True
+            st.session_state.dashboard_page = saved_session.get("dashboard_page") or "Home"
+            st.session_state.page = "dashboard"
+        else:
+            st.session_state.demo_name = saved_session.get("name") or ""
+            st.session_state.demo_email = saved_session.get("email") or ""
+            if saved_session.get("logged_in"):
+                st.session_state.logged_in = True
+                st.session_state.dashboard_page = saved_session.get("dashboard_page") or "Home"
+                st.session_state.page = "dashboard"
+    st.session_state._session_restored = True
 
 
 # =========================================================
@@ -85,16 +115,27 @@ def go_to(destination):
     st.session_state.page = destination
 
 
-def open_dashboard(section="Home"):
-    st.session_state.dashboard_page = section
+def start_demo():
+    start_demo_access(dashboard_page="Home")
+    st.session_state.demo_name = "Demo User"
+    st.session_state.demo_email = "demo@clipquest.local"
+    st.session_state.demo_password = ""
+    st.session_state.logged_in = True
+    st.session_state.dashboard_page = "Home"
     st.session_state.page = "dashboard"
 
 
+def open_dashboard(section="Home"):
+    st.session_state.dashboard_page = section
+    st.session_state.page = "dashboard"
+    if st.session_state.logged_in:
+        update_demo_dashboard_page(section)
+
+
 def logout():
+    set_demo_session_logged_in(False, is_demo=False)
     st.session_state.logged_in = False
-    st.session_state.demo_email = ""
     st.session_state.demo_password = ""
-    st.session_state.demo_name = ""
     st.session_state.search_results = []
     st.session_state.search_status = ""
     st.session_state.segment_view = None
@@ -103,6 +144,7 @@ def logout():
 
 
 def exit_app():
+    set_demo_session_logged_in(False, is_demo=False)
     st.session_state.logged_in = False
     st.session_state.search_results = []
     st.session_state.search_status = ""
@@ -180,7 +222,7 @@ html, body, [class*="css"], .stApp {
 }
 header[data-testid="stHeader"] { background: transparent; }
 footer { visibility: hidden; }
-[data-testid="stToolbar"], [data-testid="stAppDeployButton"],
+[data-testid="stAppDeployButton"], [data-testid="stMainMenu"],
 .stDeployButton, #MainMenu { display: none !important; }
 
 h1, h2, h3, h4 { font-family: 'Manrope', sans-serif !important; color: var(--white) !important; }
@@ -755,8 +797,10 @@ h1,h2,h3,h4,h5,p,label,.stMarkdown,[data-testid="stMarkdownContainer"] { color:#
 .stButton > button { min-height:46px !important; color:#ffffff !important; font-weight:800 !important; background:linear-gradient(110deg,#2869e8,#087f9b) !important; border:1px solid rgba(110,220,235,.45) !important; border-radius:12px !important; box-shadow:0 8px 22px rgba(28,105,207,.25) !important; }
 .stButton > button p,.stButton > button span { color:#ffffff !important; }
 .stButton > button:hover { background:linear-gradient(110deg,#1f55c8,#066579) !important; border-color:#8ceaf0 !important; transform:translateY(-1px) !important; }
-.st-key-landing_get_started button,.st-key-auth_signin button,.st-key-auth_signup button,.st-key-auth_choice_back button,.st-key-signup_back button,.st-key-signin_back button,.st-key-signup_back_landing button,.st-key-signin_back_landing button,.st-key-welcome_back button,.st-key-enter_clipquest button,.st-key-dashboard_back_home button,.st-key-exit_restart button,.st-key-signup_submit button,.st-key-signin_submit button { min-height:52px !important; color:#ffffff !important; font-size:15px !important; font-weight:900 !important; background:linear-gradient(110deg,#2869e8,#087f9b) !important; border:1px solid rgba(125,232,239,.7) !important; box-shadow:0 10px 28px rgba(27,111,216,.35) !important; }
-.st-key-landing_get_started button p,.st-key-auth_signin button p,.st-key-auth_signup button p,.st-key-enter_clipquest button p { color:#ffffff !important; }
+.st-key-landing_try_demo button,.st-key-landing_get_started button,.st-key-auth_signin button,.st-key-auth_signup button,.st-key-auth_choice_back button,.st-key-signup_back button,.st-key-signin_back button,.st-key-signup_back_landing button,.st-key-signin_back_landing button,.st-key-welcome_back button,.st-key-enter_clipquest button,.st-key-dashboard_back_home button,.st-key-exit_restart button,.st-key-signup_submit button,.st-key-signin_submit button { min-height:52px !important; color:#ffffff !important; font-size:15px !important; font-weight:900 !important; background:linear-gradient(110deg,#2869e8,#087f9b) !important; border:1px solid rgba(125,232,239,.7) !important; box-shadow:0 10px 28px rgba(27,111,216,.35) !important; }
+.st-key-landing_try_demo button { border-radius:30px !important; font-size:16px !important; background:linear-gradient(110deg,#06a3b5,#2563eb) !important; border-color:rgba(120,236,245,.9) !important; box-shadow:0 12px 32px rgba(6,163,181,.38) !important; }
+.st-key-landing_get_started button { border-radius:30px !important; background:rgba(16,42,72,.88) !important; border-color:rgba(125,190,225,.42) !important; box-shadow:none !important; }
+.st-key-landing_try_demo button p,.st-key-landing_get_started button p,.st-key-auth_signin button p,.st-key-auth_signup button p,.st-key-enter_clipquest button p { color:#ffffff !important; }
 /* Preserve Streamlit's native sidebar open/close behavior, especially on phones. */
 section[data-testid="stSidebar"] {
   background:linear-gradient(180deg,#061326 0%,#0b2340 100%) !important;
@@ -767,6 +811,7 @@ section[data-testid="stSidebar"] > div {
 }
 /* Keep Streamlit's native sidebar controls available on desktop and mobile. */
 [data-testid="stSidebarCollapsedControl"],
+[data-testid="stExpandSidebarButton"],
 [data-testid="stSidebarCollapseButton"],
 header[data-testid="stHeader"] button[kind="header"],
 header[data-testid="stHeader"] button[data-testid="stBaseButton-header"] {
@@ -793,7 +838,259 @@ details[data-testid="stExpander"] { background:#0c2138 !important; border:1px so
 hr { border-color:rgba(125,190,225,.2) !important; }
 """
 
-st.markdown(f"<style>{APP_CSS}{PREMIUM_CSS}{REDESIGN_CSS}{DARK_THEME_CSS}{FINAL_POLISH_CSS}</style>", unsafe_allow_html=True)
+QUIZ_INLINE_CSS = """
+.cq-quiz-subtitle { color:#6dd9ee; font-size:10px; font-weight:800; letter-spacing:1.6px; text-transform:uppercase; margin:2px 0 12px; }
+.cq-quiz-question { color:#f1f5f9; font-size:16px; font-weight:600; line-height:1.5; margin:22px 0 10px; }
+.cq-quiz-question-first { margin-top:4px !important; }
+div[class*="st-key-cq_opt_unsel_"] .stButton > button {
+  width:100% !important; min-height:50px !important; justify-content:flex-start !important; text-align:left !important;
+  padding:12px 18px !important; border-radius:10px !important; background:#172235 !important;
+  border:1px solid rgba(148,163,184,.24) !important; color:#cbd5e1 !important;
+  font-weight:450 !important; font-size:14.5px !important; line-height:1.45 !important;
+  box-shadow:none !important; transform:none !important; transition:background .14s ease, border-color .14s ease !important;
+}
+div[class*="st-key-cq_opt_unsel_"] .stButton > button:hover {
+  background:#1f2e47 !important; border-color:rgba(96,165,250,.5) !important; transform:none !important; box-shadow:none !important;
+}
+div[class*="st-key-cq_opt_sel_"] .stButton > button {
+  width:100% !important; min-height:50px !important; justify-content:flex-start !important; text-align:left !important;
+  padding:12px 18px !important; border-radius:10px !important; background:#1a3a6e !important;
+  border:1px solid #3b82f6 !important; color:#f8fafc !important;
+  font-weight:500 !important; font-size:14.5px !important; line-height:1.45 !important;
+  box-shadow:0 0 0 1px rgba(59,130,246,.22) !important; transform:none !important;
+}
+div[class*="st-key-cq_opt_sel_"] .stButton > button:hover {
+  background:#1e4380 !important; border-color:#60a5fa !important; transform:none !important;
+}
+div[class*="st-key-cq_opt_unsel_"] .stButton > button p,
+div[class*="st-key-cq_opt_unsel_"] .stButton > button span {
+  color:#cbd5e1 !important; font-weight:450 !important; font-size:14.5px !important; text-align:left !important; width:100% !important;
+}
+div[class*="st-key-cq_opt_sel_"] .stButton > button p,
+div[class*="st-key-cq_opt_sel_"] .stButton > button span {
+  color:#f8fafc !important; font-weight:500 !important; font-size:14.5px !important; text-align:left !important; width:100% !important;
+}
+div[class*="st-key-cq_opt_unsel_"] .stButton > button > div,
+div[class*="st-key-cq_opt_sel_"] .stButton > button > div,
+div[class*="st-key-cq_opt_unsel_"] .stButton > button [data-testid="stMarkdownContainer"],
+div[class*="st-key-cq_opt_sel_"] .stButton > button [data-testid="stMarkdownContainer"] {
+  justify-content:flex-start !important; text-align:left !important; width:100% !important;
+}
+.cq-quiz-status-done { color:#22c55e; font-size:15px; font-weight:700; text-align:center; padding-top:10px; }
+.cq-quiz-status-pending { color:#93c5fd; font-size:14px; font-weight:600; text-align:center; padding-top:10px; }
+div[class*="st-key-cq_submit_test"] .stButton > button {
+  min-height:44px !important; border-radius:10px !important; background:#2563eb !important;
+  border:1px solid #60a5fa !important; color:#ffffff !important; font-weight:700 !important; font-size:14.5px !important;
+  box-shadow:0 6px 18px rgba(37,99,235,.28) !important; transform:none !important;
+}
+div[class*="st-key-cq_submit_test"] .stButton > button:hover {
+  background:#1d4ed8 !important; border-color:#93c5fd !important; transform:none !important;
+}
+div[class*="st-key-cq_submit_test"] .stButton > button p,
+div[class*="st-key-cq_submit_test"] .stButton > button span { color:#ffffff !important; font-weight:700 !important; }
+div[class*="st-key-cq_retry_quiz"] .stButton > button {
+  min-height:42px !important; border-radius:10px !important; background:rgba(30,58,138,.45) !important;
+  border:1px solid rgba(96,165,250,.5) !important; color:#dbeafe !important; font-weight:700 !important; font-size:13.5px !important;
+  box-shadow:none !important; transform:none !important;
+}
+div[class*="st-key-cq_retry_quiz"] .stButton > button:hover {
+  background:rgba(37,99,235,.7) !important; border-color:#93c5fd !important; transform:none !important;
+}
+div[class*="st-key-cq_retry_quiz"] .stButton > button p,
+div[class*="st-key-cq_retry_quiz"] .stButton > button span { color:#dbeafe !important; font-weight:700 !important; }
+.cq-score-strip {
+  display:flex; flex-wrap:wrap; gap:14px; align-items:center; padding:14px 18px; margin-bottom:16px;
+  border-radius:12px; background:rgba(15,29,52,.85); border:1px solid rgba(148,163,184,.18);
+}
+.cq-score-badge { font-size:19px; font-weight:800; color:#f8fafc; }
+.cq-score-stat { font-size:13.5px; font-weight:600; padding:4px 10px; border-radius:999px; }
+.cq-stat-correct { background:rgba(34,197,94,.14); color:#4ade80; border:1px solid rgba(34,197,94,.35); }
+.cq-stat-incorrect { background:rgba(239,68,68,.14); color:#f87171; border:1px solid rgba(239,68,68,.35); }
+.cq-stat-unanswered { background:rgba(148,163,184,.14); color:#cbd5e1; border:1px solid rgba(148,163,184,.35); }
+.cq-results-title { color:#f1f5f9; font-size:19px; font-weight:700; display:flex; align-items:center; gap:8px; padding-top:5px; }
+div[class*="st-key-cq_flt_idle_"] .stButton > button {
+  min-height:36px !important; border-radius:999px !important; background:rgba(30,41,59,.85) !important;
+  border:1px solid rgba(148,163,184,.25) !important; color:#cbd5e1 !important; font-size:13px !important; font-weight:600 !important;
+  box-shadow:none !important; transform:none !important; padding:0 12px !important;
+}
+div[class*="st-key-cq_flt_idle_"] .stButton > button:hover {
+  background:rgba(51,65,85,.92) !important; border-color:rgba(148,163,184,.48) !important; transform:none !important;
+}
+div[class*="st-key-cq_flt_idle_"] .stButton > button p,
+div[class*="st-key-cq_flt_idle_"] .stButton > button span { color:#cbd5e1 !important; font-size:13px !important; font-weight:600 !important; }
+div[class*="st-key-cq_flt_active_"] .stButton > button {
+  min-height:36px !important; border-radius:999px !important; background:rgba(29,78,216,.32) !important;
+  border:1px solid #3b82f6 !important; color:#93c5fd !important; font-size:13px !important; font-weight:700 !important;
+  box-shadow:none !important; transform:none !important; padding:0 12px !important;
+}
+div[class*="st-key-cq_flt_active_"] .stButton > button:hover {
+  background:rgba(37,99,235,.40) !important; border-color:#60a5fa !important; transform:none !important;
+}
+div[class*="st-key-cq_flt_active_"] .stButton > button p,
+div[class*="st-key-cq_flt_active_"] .stButton > button span { color:#93c5fd !important; font-size:13px !important; font-weight:700 !important; }
+.cq-res-opt {
+  border-radius:10px; padding:13px 18px; margin-bottom:8px; font-size:14.5px; line-height:1.45;
+  border:1px solid rgba(148,163,184,.18); background:#141e30; color:#cbd5e1;
+}
+.cq-res-correct { background:rgba(20,83,45,.58) !important; border:1px solid #22c55e !important; color:#86efac !important; }
+.cq-res-wrong { background:rgba(127,29,29,.50) !important; border:1px solid #ef4444 !important; color:#fca5a5 !important; }
+.cq-res-note { margin-top:6px; font-size:13px; font-weight:600; }
+.cq-unanswered-tag {
+  display:inline-block; margin-left:10px; padding:2px 9px; border-radius:999px; font-size:11.5px; font-weight:700;
+  background:rgba(245,158,11,.16); border:1px solid rgba(245,158,11,.42); color:#fcd34d; vertical-align:middle;
+}
+.cq-exp-box {
+  margin-top:12px; margin-bottom:18px; padding:15px 18px; border-radius:11px;
+  background:#151f30; border:1px solid rgba(148,163,184,.18);
+}
+.cq-exp-title { font-size:13.5px; font-weight:700; color:#f1f5f9; margin-bottom:6px; }
+.cq-exp-body { font-size:13.5px; color:#cbd5e1; line-height:1.55; }
+"""
+
+_UPLOAD_ICON_ACTIVE = (
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='15' "
+    "viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2' "
+    "stroke-linecap='round' stroke-linejoin='round'%3E"
+    "%3Cpath d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'/%3E"
+    "%3Cpolyline points='17 8 12 3 7 8'/%3E"
+    "%3Cline x1='12' y1='3' x2='12' y2='15'/%3E%3C/svg%3E"
+)
+_UPLOAD_ICON_IDLE = _UPLOAD_ICON_ACTIVE.replace("%233b82f6", "%2394a3b8")
+
+_YOUTUBE_ICON_ACTIVE = (
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' "
+    "viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2' "
+    "stroke-linecap='round' stroke-linejoin='round'%3E"
+    "%3Crect x='2' y='5' width='20' height='14' rx='4'/%3E"
+    "%3Cpolygon points='10 9 15 12 10 15 10 9'/%3E%3C/svg%3E"
+)
+_YOUTUBE_ICON_IDLE = _YOUTUBE_ICON_ACTIVE.replace("%233b82f6", "%2394a3b8")
+
+MEDIA_TABS_CSS = f"""
+.st-key-media_glass_tabbar {{
+  display:inline-flex !important; flex-direction:row !important; align-items:center !important; gap:4px !important;
+  width:fit-content !important; max-width:100% !important; padding:4px !important; margin:0 0 14px 0 !important;
+  border-radius:11px !important; background:rgba(16,28,48,.72) !important;
+  backdrop-filter:blur(12px) !important; -webkit-backdrop-filter:blur(12px) !important;
+  border:1px solid rgba(148,163,184,.16) !important;
+  box-shadow:0 6px 20px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.04) !important;
+}}
+.st-key-media_glass_tabbar > div {{ width:auto !important; flex:0 0 auto !important; }}
+.st-key-media_glass_tabbar .stElementContainer,
+.st-key-media_glass_tabbar .stButton {{ width:auto !important; margin:0 !important; }}
+div[class*="st-key-media_tab_"] .stButton > button {{
+  min-height:34px !important; height:34px !important; padding:0 14px !important; border-radius:8px !important;
+  box-shadow:none !important; transform:none !important; font-size:13px !important; line-height:1 !important;
+  white-space:nowrap !important; display:inline-flex !important; align-items:center !important;
+  justify-content:center !important; gap:7px !important;
+  transition:background .14s ease, color .14s ease, border-color .14s ease !important;
+}}
+div[class*="st-key-media_tab_"] .stButton > button::before {{
+  content:"" !important; display:inline-block !important; width:15px !important; height:15px !important;
+  flex:0 0 15px !important; background-repeat:no-repeat !important; background-position:center !important;
+  background-size:contain !important;
+}}
+div[class*="st-key-media_tab_"] .stButton > button > div,
+div[class*="st-key-media_tab_"] .stButton > button [data-testid="stMarkdownContainer"] {{
+  display:inline-flex !important; align-items:center !important; width:auto !important; margin:0 !important;
+}}
+div[class*="st-key-media_tab_"] .stButton > button p {{
+  margin:0 !important; font-size:13px !important; line-height:1 !important; white-space:nowrap !important;
+}}
+div[class*="st-key-media_tab_active_"] .stButton > button {{
+  background:rgba(7,15,29,.88) !important; border:1px solid rgba(59,130,246,.42) !important;
+  color:#3b82f6 !important; font-weight:600 !important;
+}}
+div[class*="st-key-media_tab_active_"] .stButton > button p,
+div[class*="st-key-media_tab_active_"] .stButton > button span {{ color:#3b82f6 !important; font-weight:600 !important; }}
+div[class*="st-key-media_tab_active_"] .stButton > button:hover {{
+  background:rgba(9,20,38,.96) !important; border-color:rgba(96,165,250,.58) !important; transform:none !important;
+}}
+div[class*="st-key-media_tab_idle_"] .stButton > button {{
+  background:transparent !important; border:1px solid transparent !important;
+  color:#94a3b8 !important; font-weight:500 !important;
+}}
+div[class*="st-key-media_tab_idle_"] .stButton > button p,
+div[class*="st-key-media_tab_idle_"] .stButton > button span {{ color:#94a3b8 !important; font-weight:500 !important; }}
+div[class*="st-key-media_tab_idle_"] .stButton > button:hover {{
+  background:rgba(255,255,255,.05) !important; border-color:transparent !important; transform:none !important;
+}}
+div[class*="st-key-media_tab_idle_"] .stButton > button:hover p,
+div[class*="st-key-media_tab_idle_"] .stButton > button:hover span {{ color:#e2e8f0 !important; }}
+.st-key-media_tab_active_upload .stButton > button::before {{ background-image:url("{_UPLOAD_ICON_ACTIVE}") !important; }}
+.st-key-media_tab_idle_upload .stButton > button::before {{ background-image:url("{_UPLOAD_ICON_IDLE}") !important; }}
+.st-key-media_tab_active_youtube .stButton > button::before {{ background-image:url("{_YOUTUBE_ICON_ACTIVE}") !important; }}
+.st-key-media_tab_idle_youtube .stButton > button::before {{ background-image:url("{_YOUTUBE_ICON_IDLE}") !important; }}
+"""
+
+AUTH_THREE_CARDS_CSS = """
+.st-key-auth_card_guest,
+.st-key-auth_card_signin,
+.st-key-auth_card_signup {
+  height:100% !important; min-height:365px !important; padding:28px 26px 26px !important;
+  border-radius:23px !important; display:flex !important; flex-direction:column !important;
+  background:linear-gradient(145deg,rgba(16,38,63,.92),rgba(9,24,43,.94)) !important;
+  box-shadow:0 16px 40px rgba(0,0,0,.22), inset 0 1px rgba(255,255,255,.04) !important;
+  box-sizing:border-box !important;
+}
+.st-key-auth_card_guest {
+  border:1px solid rgba(64,210,224,.58) !important;
+  box-shadow:0 0 0 1px rgba(64,210,224,.14), 0 16px 44px rgba(0,0,0,.28), inset 0 1px rgba(100,235,245,.08) !important;
+}
+.st-key-auth_card_signin,
+.st-key-auth_card_signup {
+  border:1px solid rgba(131,187,226,.20) !important;
+}
+.auth-choice-card-body {
+  min-height:192px;
+}
+.auth-choice-card-body .auth-choice-symbol {
+  margin-bottom:14px;
+}
+.auth-choice-card-body h2 {
+  color:#f4f8ff !important; font:800 22px/1.22 'Manrope',sans-serif !important; margin:8px 0 10px !important;
+}
+.auth-choice-card-body p {
+  color:#b3c2d5 !important; font-size:13px !important; line-height:1.65 !important; margin:0 !important;
+}
+.auth-guest-notice {
+  margin-top:12px; display:flex; align-items:flex-start; gap:8px;
+  color:#9fb3ca; font-size:12px; line-height:1.5;
+}
+.auth-guest-notice span.auth-info-icon {
+  color:#79deef; font-size:13px; line-height:1.35; flex:0 0 auto;
+}
+.st-key-auth_guest button,
+.st-key-auth_card_signin .st-key-auth_signin button,
+.st-key-auth_card_signup .st-key-auth_signup button {
+  min-height:50px !important; color:#ffffff !important; font-size:15px !important; font-weight:800 !important;
+  background:linear-gradient(110deg,#2563eb,#0891b2) !important;
+  border:1px solid rgba(125,232,239,.65) !important; border-radius:12px !important;
+  box-shadow:0 10px 26px rgba(27,111,216,.32) !important;
+}
+.st-key-auth_guest button p,
+.st-key-auth_guest button span,
+.st-key-auth_card_signin .st-key-auth_signin button p,
+.st-key-auth_card_signup .st-key-auth_signup button p {
+  color:#ffffff !important;
+}
+@media(max-width:900px) {
+  [data-testid="stHorizontalBlock"]:has(.st-key-auth_card_guest) {
+    flex-direction:column !important;
+  }
+  [data-testid="stHorizontalBlock"]:has(.st-key-auth_card_guest) > [data-testid="stColumn"] {
+    width:100% !important; flex:1 1 100% !important; min-width:100% !important;
+  }
+  .st-key-auth_card_guest,
+  .st-key-auth_card_signin,
+  .st-key-auth_card_signup {
+    min-height:auto !important; margin-bottom:14px !important;
+  }
+  .auth-choice-card-body { min-height:auto !important; margin-bottom:14px !important; }
+}
+"""
+
+st.markdown(f"<style>{APP_CSS}{PREMIUM_CSS}{REDESIGN_CSS}{DARK_THEME_CSS}{FINAL_POLISH_CSS}{QUIZ_INLINE_CSS}{MEDIA_TABS_CSS}{AUTH_THREE_CARDS_CSS}</style>", unsafe_allow_html=True)
 
 
 # =========================================================
@@ -908,17 +1205,15 @@ if st.session_state.page == "landing":
             render_html(f'<div class="launch-feature"><div class="launch-feature-top"><span>{number}</span><b>{symbol}</b></div><h3>{title}</h3><p>{description}</p></div>')
 
     st.write("")
-    action_col, note_col = st.columns([1, 2], gap="large")
+    action_col, _, _ = st.columns(3, gap="large")
     with action_col:
         st.button("Get Started  →", key="landing_get_started", use_container_width=True, on_click=go_to, args=("auth_choice",))
-    with note_col:
-        render_html('<div class="launch-footnote">A local-first learning workspace · Your original media stays in your project folder</div>')
 
     show_footer()
 
 
 # =========================================================
-# AUTH CHOICE — TWO CLEAR ENTRY PATHS
+# AUTH CHOICE — THREE CLEAR ENTRY PATHS
 # =========================================================
 
 elif st.session_state.page == "auth_choice":
@@ -928,16 +1223,49 @@ elif st.session_state.page == "auth_choice":
     <section class="auth-choice-heading">
       <div class="home-kicker">CONTINUE TO CLIPQUEST</div>
       <h1>Your workspace starts here.</h1>
-      <p>Sign in to return to your recordings, or create a local demo account to get started.</p>
+      <p>Choose how you want to use ClipQuest.</p>
     </section>
     """)
-    sign_col, create_col = st.columns(2, gap="large")
+    guest_col, sign_col, create_col = st.columns(3, gap="medium")
+    with guest_col:
+        with st.container(key="auth_card_guest"):
+            render_html(
+                '<div class="auth-choice-card-body">'
+                '<div class="auth-choice-symbol">⚡</div>'
+                '<div class="auth-choice-tag">JUST WANT TO EXPLORE?</div>'
+                '<h2>Explore without an account</h2>'
+                '<p>Try ClipQuest features immediately without signing in or creating an account.</p>'
+                '</div>'
+            )
+            st.button("Continue as Guest  →", key="auth_guest", use_container_width=True, on_click=start_demo)
+            render_html(
+                '<div class="auth-guest-notice">'
+                '<span class="auth-info-icon">ⓘ</span>'
+                "<span>Guest activity is temporary. Your data won't be saved permanently.</span>"
+                '</div>'
+            )
     with sign_col:
-        render_html('<div class="auth-choice-card"><div class="auth-choice-symbol">↗</div><div class="auth-choice-tag">ALREADY HAVE AN ACCOUNT?</div><h2>Welcome back.</h2><p>Continue exploring your saved media, chapters and study material.</p></div>')
-        st.button("Sign In  →", key="auth_signin", use_container_width=True, on_click=go_to, args=("signin",))
+        with st.container(key="auth_card_signin"):
+            render_html(
+                '<div class="auth-choice-card-body">'
+                '<div class="auth-choice-symbol">↗</div>'
+                '<div class="auth-choice-tag">ALREADY HAVE AN ACCOUNT?</div>'
+                '<h2>Welcome back.</h2>'
+                '<p>Continue exploring your saved media, chapters and study material.</p>'
+                '</div>'
+            )
+            st.button("Sign In  →", key="auth_signin", use_container_width=True, on_click=go_to, args=("signin",))
     with create_col:
-        render_html('<div class="auth-choice-card auth-choice-primary"><div class="auth-choice-symbol">✦</div><div class="auth-choice-tag">NEW TO CLIPQUEST?</div><h2>Create your space.</h2><p>Set up your demo profile and start building your searchable media library.</p></div>')
-        st.button("Create an Account  ↗", key="auth_signup", use_container_width=True, on_click=go_to, args=("signup",))
+        with st.container(key="auth_card_signup"):
+            render_html(
+                '<div class="auth-choice-card-body">'
+                '<div class="auth-choice-symbol">✦</div>'
+                '<div class="auth-choice-tag">NEW TO CLIPQUEST?</div>'
+                '<h2>Create your space.</h2>'
+                '<p>Set up your demo profile and start building your searchable media library.</p>'
+                '</div>'
+            )
+            st.button("Create an Account  →", key="auth_signup", use_container_width=True, on_click=go_to, args=("signup",))
     render_html('<div class="auth-choice-note">Your demo account is temporary and stays active only for the current Streamlit session. Google OAuth is not configured in this build.</div>')
     show_footer()
 
@@ -972,8 +1300,15 @@ elif st.session_state.page == "signup":
                 else:
                     st.session_state.demo_name = name.strip()
                     st.session_state.demo_email = email.strip().lower()
-                    st.session_state.demo_password = password
+                    st.session_state.demo_password = ""
                     st.session_state.logged_in = True
+                    save_demo_session(
+                        name=name.strip(),
+                        email=email.strip().lower(),
+                        password=password,
+                        logged_in=True,
+                        dashboard_page="Home",
+                    )
                     go_to("welcome")
                     st.rerun()
             render_html('<div class="auth-note">Demo account details are held only for the current Streamlit session.</div>')
@@ -998,12 +1333,18 @@ elif st.session_state.page == "signin":
             if st.button("Sign In  →", key="signin_submit", use_container_width=True):
                 if not email.strip() or not password:
                     st.error("Please enter your email and password.")
-                elif email.strip().lower() == st.session_state.demo_email and password == st.session_state.demo_password:
-                    st.session_state.logged_in = True
-                    open_dashboard("Home")
-                    st.rerun()
                 else:
-                    st.error("Account not found in this current session. Create an account first, then sign in.")
+                    matched = verify_demo_credentials(email, password)
+                    if matched:
+                        st.session_state.demo_name = matched.get("name") or ""
+                        st.session_state.demo_email = matched.get("email") or ""
+                        st.session_state.demo_password = ""
+                        st.session_state.logged_in = True
+                        set_demo_session_logged_in(True, "Home", is_demo=False)
+                        open_dashboard("Home")
+                        st.rerun()
+                    else:
+                        st.error("Account not found. Create an account first, then sign in.")
             render_html('<div class="auth-note">This version uses temporary demo authentication.</div>')
     show_footer()
 
@@ -1180,68 +1521,232 @@ elif st.session_state.page == "dashboard":
     # -----------------------------------------------------
 
     elif page == "Add Media":
+        def _set_media_source_tab(tab_name):
+            st.session_state.media_source_tab = tab_name
+
         section_heading("MEDIA INGESTION", "Bring your media <span style='color:#64d9ed'>into focus.</span>", "Upload a supported recording. ClipQuest will transcribe speech, identify chapters and prepare it for semantic search.", "＋")
         left, right = st.columns([1.35, .75], gap="large")
         with left:
+            active_tab = st.session_state.media_source_tab
+            with st.container(key="media_glass_tabbar", horizontal=True, width="content", gap="small"):
+                upload_tab_key = "media_tab_active_upload" if active_tab == "upload" else "media_tab_idle_upload"
+                youtube_tab_key = "media_tab_active_youtube" if active_tab == "youtube" else "media_tab_idle_youtube"
+                st.button(
+                    "Upload a recording",
+                    key=upload_tab_key,
+                    on_click=_set_media_source_tab,
+                    args=("upload",),
+                )
+                st.button(
+                    "YouTube URL",
+                    key=youtube_tab_key,
+                    on_click=_set_media_source_tab,
+                    args=("youtube",),
+                )
+
             with st.container(border=True):
-                mini_label("01 / SELECT YOUR FILE")
-                render_html('<div class="panel-title">Upload a recording</div><div class="panel-copy">Choose a video or audio file from your device. Your original file is saved in the project uploads folder.</div>')
-                uploaded_file = st.file_uploader(
-                    "Choose a video or audio file",
-                    type=["mp4", "mov", "mkv", "webm", "mpeg", "mp3", "wav", "m4a", "aac", "flac", "ogg"],
-                    key="media_uploader",
-                )
-                st.caption("MP4 · MOV · MKV · WEBM · MPEG · MP3 · WAV · M4A · AAC · FLAC · OGG")
-                language_choice = st.selectbox(
-                    "Spoken language",
-                    ["Auto-detect", "English", "Kannada", "Hindi", "Telugu", "Tamil", "Other"],
-                    key="media_language",
-                )
-                language_codes = {"English": "en", "Kannada": "kn", "Hindi": "hi", "Telugu": "te", "Tamil": "ta"}
-                language = language_codes.get(language_choice)
-                if st.button("Upload and Process  →", key="process_media", use_container_width=True, disabled=uploaded_file is None):
-                    saved_path = None
-                    saved_to_database = False
-                    try:
-                        with st.spinner("Saving your file..."):
-                            saved_path = save_uploaded_file(uploaded_file)
-                        with st.spinner("Transcribing speech. The first run may take longer..."):
-                            result = transcribe_media(saved_path, language=language)
-                        segments = result.get("segments", [])
-                        chapters = create_chapters(segments)
-                        save_media(
-                            name=uploaded_file.name,
-                            file_path=str(saved_path),
-                            language=result.get("language", "Unknown"),
-                            transcript=result.get("text", ""),
-                            chapters=chapters,
-                            segments=segments,
+                if active_tab == "upload":
+                    mini_label("01 / SELECT YOUR FILE")
+                    render_html('<div class="panel-title">Upload a recording</div><div class="panel-copy">Choose a video or audio file from your device. Your original file is saved in the project uploads folder.</div>')
+                    uploaded_file = st.file_uploader(
+                        "Choose a video or audio file",
+                        type=["mp4", "mov", "mkv", "webm", "mpeg", "mp3", "wav", "m4a", "aac", "flac", "ogg"],
+                        key="media_uploader",
+                    )
+                    st.caption("MP4 · MOV · MKV · WEBM · MPEG · MP3 · WAV · M4A · AAC · FLAC · OGG")
+                    language_choice = st.selectbox(
+                        "Spoken language",
+                        ["Auto-detect", "English", "Kannada", "Hindi", "Telugu", "Tamil", "Other"],
+                        key="media_language",
+                    )
+                    language_codes = {"English": "en", "Kannada": "kn", "Hindi": "hi", "Telugu": "te", "Tamil": "ta"}
+                    language = language_codes.get(language_choice)
+                    if st.button("Upload and Process  →", key="process_media", use_container_width=True, disabled=uploaded_file is None):
+                        saved_path = None
+                        saved_to_database = False
+                        try:
+                            with st.spinner("Saving your file..."):
+                                saved_path = save_uploaded_file(uploaded_file)
+                            with st.spinner("Transcribing speech. The first run may take longer..."):
+                                result = transcribe_media(saved_path, language=language)
+                            segments = result.get("segments", [])
+                            chapters = create_chapters(segments)
+                            save_media(
+                                name=uploaded_file.name,
+                                file_path=str(saved_path),
+                                language=result.get("language", "Unknown"),
+                                transcript=result.get("text", ""),
+                                chapters=chapters,
+                                segments=segments,
+                            )
+                            saved_to_database = True
+                            refresh_library()
+                            st.session_state.search_indexes.clear()
+                            st.session_state.last_upload_result = {
+                                "name": uploaded_file.name,
+                                "path": str(saved_path),
+                                "language": result.get("language", "Unknown"),
+                                "language_probability": result.get("language_probability"),
+                                "language_auto_detected": bool(result.get("language_auto_detected")),
+                                "low_confidence": bool(result.get("low_confidence")),
+                                "model": result.get("model"),
+                                "processing_time": result.get("processing_time"),
+                                "transcript": result.get("text", ""),
+                                "chapters": chapters,
+                            }
+                            st.success("Processing complete!")
+                        except Exception as error:
+                            st.error(f"Processing failed: {error}")
+                            st.caption("Check the terminal for details and try a short supported file.")
+                            if saved_path is not None and not saved_to_database:
+                                try:
+                                    Path(saved_path).unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                    upload_info = st.session_state.last_upload_result
+                    if upload_info:
+                        a, b, c, d = st.columns(4)
+                        a.metric("Language", upload_info["language"])
+                        prob = upload_info.get("language_probability")
+                        b.metric(
+                            "Confidence",
+                            f"{prob * 100:.1f}%" if isinstance(prob, (int, float)) else "—",
                         )
-                        saved_to_database = True
-                        refresh_library()
-                        st.session_state.search_indexes.clear()
-                        st.success("Processing complete!")
-                        a, b, c = st.columns(3)
-                        a.metric("Language", result.get("language", "Unknown"))
-                        b.metric("Transcript characters", len(result.get("text", "")))
-                        c.metric("Chapters created", len(chapters))
-                        with st.expander("View full transcript"):
-                            st.write(result.get("text", "") or "No speech detected.")
+                        c.metric("Transcript chars", len(upload_info["transcript"]))
+                        d.metric("Chapters", len(upload_info["chapters"]))
+                        meta_parts = []
+                        if upload_info.get("model"):
+                            meta_parts.append(f"Model: {upload_info['model']}")
+                        if isinstance(upload_info.get("processing_time"), (int, float)):
+                            meta_parts.append(f"Processing time: {upload_info['processing_time']:.1f} s")
+                        meta_parts.append(
+                            "Auto-detected" if upload_info.get("language_auto_detected") else "Selected manually"
+                        )
+                        st.caption(" · ".join(meta_parts))
+                        if upload_info.get("low_confidence"):
+                            st.warning(
+                                "Low language-detection confidence (< 80%). Auto-detect may choose the wrong "
+                                "language for Indian scripts. Select the spoken language explicitly and re-process "
+                                "for accurate native-script transcription."
+                            )
+                        st.subheader("Transcript")
+                        st.write(upload_info["transcript"] or "No speech detected.")
                         st.subheader("Automatic chapters")
-                        if chapters:
-                            for chapter in chapters:
+                        if upload_info["chapters"]:
+                            for chapter in upload_info["chapters"]:
                                 st.markdown(f"**{format_timestamp(chapter['start'])} — {chapter.get('title', 'Chapter')}**")
                                 st.write(chapter.get("text", ""))
                         else:
                             st.info("No chapters were created for this media.")
-                    except Exception as error:
-                        st.error(f"Processing failed: {error}")
-                        st.caption("Check the terminal for details and try a short supported file.")
-                        if saved_path is not None and not saved_to_database:
-                            try:
-                                Path(saved_path).unlink(missing_ok=True)
-                            except OSError:
-                                pass
+                else:
+                    mini_label("OPTIONAL / MEDIA LINK")
+                    st.markdown("**Download and process a media URL**")
+
+                    media_url = st.text_input(
+                        "Media URL",
+                        placeholder="Paste a supported public video or audio URL",
+                        key="media_url",
+                    )
+
+                    url_language_choice = st.selectbox(
+                        "Spoken language",
+                        ["Auto-detect", "English", "Kannada", "Hindi", "Telugu", "Tamil", "Other"],
+                        key="url_media_language",
+                    )
+
+                    language_codes = {
+                        "English": "en",
+                        "Kannada": "kn",
+                        "Hindi": "hi",
+                        "Telugu": "te",
+                        "Tamil": "ta",
+                    }
+                    url_language = language_codes.get(url_language_choice)
+
+                    if st.button(
+                        "Download and Process  →",
+                        key="process_media_url",
+                        use_container_width=True,
+                    ):
+                        downloaded_path = None
+                        saved_to_database = False
+
+                        try:
+                            if not validate_media_url(media_url):
+                                st.error("Please enter a valid HTTP or HTTPS URL.")
+                            else:
+                                with st.spinner("Downloading media..."):
+                                    downloaded_path = download_media_from_url(media_url)
+
+                                with st.spinner("Transcribing speech..."):
+                                    result = transcribe_media(
+                                        downloaded_path,
+                                        language=url_language,
+                                    )
+
+                                segments = result.get("segments", [])
+                                chapters = create_chapters(segments)
+
+                                save_media(
+                                    name=downloaded_path.name,
+                                    file_path=str(downloaded_path),
+                                    language=result.get("language", "Unknown"),
+                                    transcript=result.get("text", ""),
+                                    chapters=chapters,
+                                    segments=segments,
+                                )
+
+                                saved_to_database = True
+                                refresh_library()
+                                st.session_state.search_indexes.clear()
+                                st.session_state.last_url_result = {
+                                    "name": downloaded_path.name,
+                                    "path": str(downloaded_path),
+                                    "language": result.get("language", "Unknown"),
+                                    "language_probability": result.get("language_probability"),
+                                    "language_auto_detected": bool(result.get("language_auto_detected")),
+                                    "low_confidence": bool(result.get("low_confidence")),
+                                    "model": result.get("model"),
+                                    "processing_time": result.get("processing_time"),
+                                    "transcript": result.get("text", ""),
+                                    "chapters": chapters,
+                                }
+                                st.success("URL media processed successfully!")
+
+                        except Exception as error:
+                            st.error(f"URL processing failed: {error}")
+
+                            if downloaded_path is not None and not saved_to_database:
+                                downloaded_path.unlink(missing_ok=True)
+
+                    url_info = st.session_state.last_url_result
+                    if url_info:
+                        a, b, c, d = st.columns(4)
+                        a.metric("Language", url_info["language"])
+                        url_prob = url_info.get("language_probability")
+                        b.metric(
+                            "Confidence",
+                            f"{url_prob * 100:.1f}%" if isinstance(url_prob, (int, float)) else "—",
+                        )
+                        c.metric("Transcript chars", len(url_info["transcript"]))
+                        d.metric("Chapters", len(url_info["chapters"]))
+                        url_meta_parts = []
+                        if url_info.get("model"):
+                            url_meta_parts.append(f"Model: {url_info['model']}")
+                        if isinstance(url_info.get("processing_time"), (int, float)):
+                            url_meta_parts.append(f"Processing time: {url_info['processing_time']:.1f} s")
+                        url_meta_parts.append(
+                            "Auto-detected" if url_info.get("language_auto_detected") else "Selected manually"
+                        )
+                        st.caption(" · ".join(url_meta_parts))
+                        if url_info.get("low_confidence"):
+                            st.warning(
+                                "Low language-detection confidence (< 80%). Auto-detect may choose the wrong "
+                                "language for Indian scripts. Select the spoken language explicitly and re-process "
+                                "for accurate native-script transcription."
+                            )
+                        st.subheader("Transcript")
+                        st.write(url_info["transcript"] or "No speech detected.")
         with right:
             render_html("""
             <div class="panel" style="margin-bottom:16px;">
@@ -1256,84 +1761,6 @@ elif st.session_state.page == "dashboard":
               <div class="panel-copy">The upload flow supports common video and audio formats. Processing time depends on file length and your computer.</div>
             </div>
             """)
-        st.write("")
-        with st.container(border=True):
-            mini_label("OPTIONAL / MEDIA LINK")
-            st.markdown("**Download and process a media URL**")
-
-            media_url = st.text_input(
-                "Media URL",
-                placeholder="Paste a supported public video or audio URL",
-                key="media_url",
-            )
-
-            url_language_choice = st.selectbox(
-                "Spoken language",
-                ["Auto-detect", "English", "Kannada", "Hindi", "Telugu", "Tamil", "Other"],
-                key="url_media_language",
-            )
-
-            language_codes = {
-                "English": "en",
-                "Kannada": "kn",
-                "Hindi": "hi",
-                "Telugu": "te",
-                "Tamil": "ta",
-            }
-            url_language = language_codes.get(url_language_choice)
-
-            if st.button(
-                "Download and Process  →",
-                key="process_media_url",
-                use_container_width=True,
-            ):
-                downloaded_path = None
-                saved_to_database = False
-
-                try:
-                    if not validate_media_url(media_url):
-                        st.error("Please enter a valid HTTP or HTTPS URL.")
-                    else:
-                        with st.spinner("Downloading media..."):
-                            downloaded_path = download_media_from_url(media_url)
-
-                        with st.spinner("Transcribing speech..."):
-                            result = transcribe_media(
-                                downloaded_path,
-                                language=url_language,
-                            )
-
-                        segments = result.get("segments", [])
-                        chapters = create_chapters(segments)
-
-                        save_media(
-                            name=downloaded_path.name,
-                            file_path=str(downloaded_path),
-                            language=result.get("language", "Unknown"),
-                            transcript=result.get("text", ""),
-                            chapters=chapters,
-                            segments=segments,
-                        )
-
-                        saved_to_database = True
-                        refresh_library()
-                        st.session_state.search_indexes.clear()
-
-                        st.success("URL media processed successfully!")
-
-                        a, b, c = st.columns(3)
-                        a.metric("Language", result.get("language", "Unknown"))
-                        b.metric("Transcript characters", len(result.get("text", "")))
-                        c.metric("Chapters created", len(chapters))
-
-                        with st.expander("View full transcript"):
-                            st.write(result.get("text", "") or "No speech detected.")
-
-                except Exception as error:
-                    st.error(f"URL processing failed: {error}")
-
-                    if downloaded_path is not None and not saved_to_database:
-                        downloaded_path.unlink(missing_ok=True)
 
     # -----------------------------------------------------
     # DEEP SEARCH — QUERY + MATCH CARDS
@@ -1521,6 +1948,9 @@ elif st.session_state.page == "dashboard":
                                     output = generate_flashcards(transcript)
                                 else:
                                     output = generate_quiz(transcript)
+                                    st.session_state.quiz_answers = {}
+                                    st.session_state.quiz_submitted = False
+                                    st.session_state.quiz_filter = "All"
                             st.session_state.generated_output = {
                                 "media_id": selected_item["id"], "tool": tool_choice, "output": output,
                             }
@@ -1559,12 +1989,174 @@ elif st.session_state.page == "dashboard":
                                     st.write(card.get("answer", ""))
                     else:
                         if not output:
-                            st.info("Not enough text to create quiz questions.")
+                            st.info(
+                                "This transcript is too short to generate four distinct options per question. "
+                                "Please select a longer recording with more varied content."
+                            )
                         else:
-                            for number, question in enumerate(output, start=1):
-                                st.markdown(f"**Question {number}:** {question.get('question', '')}")
-                                with st.expander("Reveal answer"):
-                                    st.write(question.get("answer", ""))
+                            quiz_media_id = selected_item["id"]
+                            total_q = len(output)
+                            quiz_answers = st.session_state.quiz_answers
+
+                            if not st.session_state.quiz_submitted:
+                                render_html(
+                                    f'<div class="cq-quiz-subtitle">'
+                                    f'INLINE QUIZ · {total_q} QUESTIONS · CHOOSE ONE OPTION PER QUESTION</div>'
+                                )
+
+                                def _pick_quiz_option(question_idx, chosen_letter):
+                                    if st.session_state.quiz_answers.get(question_idx) == chosen_letter:
+                                        st.session_state.quiz_answers.pop(question_idx, None)
+                                    else:
+                                        st.session_state.quiz_answers[question_idx] = chosen_letter
+
+                                for q_idx, question in enumerate(output):
+                                    selected_letter = quiz_answers.get(q_idx)
+                                    first_cls = " cq-quiz-question-first" if q_idx == 0 else ""
+                                    render_html(
+                                        f'<div class="cq-quiz-question{first_cls}">'
+                                        f'{q_idx + 1}. {html.escape(question.get("question", ""))}'
+                                        f'</div>'
+                                    )
+                                    options = question.get("options", {})
+                                    for letter in ("A", "B", "C", "D"):
+                                        if letter not in options:
+                                            continue
+                                        is_selected = selected_letter == letter
+                                        key_prefix = "cq_opt_sel_" if is_selected else "cq_opt_unsel_"
+                                        st.button(
+                                            f"{letter}. {options[letter]}",
+                                            key=f"{key_prefix}{quiz_media_id}_{q_idx}_{letter}",
+                                            use_container_width=True,
+                                            on_click=_pick_quiz_option,
+                                            args=(q_idx, letter),
+                                        )
+
+                                answered_count = len(quiz_answers)
+                                unanswered_count = total_q - answered_count
+                                st.write("")
+                                with st.container(border=True):
+                                    left_c, mid_c, right_c = st.columns([1.2, 2.2, 1.0])
+                                    with left_c:
+                                        render_html(
+                                            f'<div style="color:#94a3b8;font-size:13px;padding-top:11px;">'
+                                            f'{answered_count}/{total_q} answered</div>'
+                                        )
+                                    with mid_c:
+                                        if unanswered_count == 0:
+                                            render_html('<div class="cq-quiz-status-done">Done!</div>')
+                                        else:
+                                            render_html(
+                                                f'<div class="cq-quiz-status-pending">'
+                                                f'{unanswered_count} unanswered · You can submit anytime</div>'
+                                            )
+                                    with right_c:
+                                        if st.button("Submit Test", key="cq_submit_test", use_container_width=True):
+                                            st.session_state.quiz_submitted = True
+                                            st.session_state.quiz_filter = "All"
+                                            st.rerun()
+                            else:
+                                correct_indices = []
+                                incorrect_indices = []
+                                unanswered_indices = []
+                                for q_idx, question in enumerate(output):
+                                    user_ans = quiz_answers.get(q_idx)
+                                    correct_ans = question.get("correct")
+                                    if user_ans is None:
+                                        unanswered_indices.append(q_idx)
+                                    elif user_ans == correct_ans:
+                                        correct_indices.append(q_idx)
+                                    else:
+                                        incorrect_indices.append(q_idx)
+
+                                score = len(correct_indices)
+                                pct = round((score / total_q) * 100)
+                                s_col, r_col = st.columns([4.2, 1.0])
+                                with s_col:
+                                    render_html(
+                                        f'<div class="cq-score-strip">'
+                                        f'<span class="cq-score-badge">Score: {score}/{total_q} ({pct}%)</span>'
+                                        f'<span class="cq-score-stat cq-stat-correct">✓ {len(correct_indices)} Correct</span>'
+                                        f'<span class="cq-score-stat cq-stat-incorrect">✕ {len(incorrect_indices)} Incorrect</span>'
+                                        f'<span class="cq-score-stat cq-stat-unanswered">− {len(unanswered_indices)} Unanswered</span>'
+                                        f'</div>'
+                                    )
+                                with r_col:
+                                    if st.button("↻ Retry Quiz", key="cq_retry_quiz", use_container_width=True):
+                                        st.session_state.quiz_answers = {}
+                                        st.session_state.quiz_submitted = False
+                                        st.session_state.quiz_filter = "All"
+                                        st.rerun()
+
+                                title_c, fa_c, fc_c, fi_c, fu_c = st.columns(
+                                    [1.8, 0.9, 1.05, 1.15, 1.25], gap="small"
+                                )
+                                with title_c:
+                                    render_html('<div class="cq-results-title">📋 My Test</div>')
+                                filter_defs = [
+                                    (fa_c, "All", f"All ({total_q})"),
+                                    (fc_c, "Correct", f"Correct ({len(correct_indices)})"),
+                                    (fi_c, "Incorrect", f"Incorrect ({len(incorrect_indices)})"),
+                                    (fu_c, "Unanswered", f"Unanswered ({len(unanswered_indices)})"),
+                                ]
+                                for col, fname, flabel in filter_defs:
+                                    with col:
+                                        fprefix = "cq_flt_active_" if st.session_state.quiz_filter == fname else "cq_flt_idle_"
+                                        if st.button(flabel, key=f"{fprefix}{fname}", use_container_width=True):
+                                            st.session_state.quiz_filter = fname
+                                            st.rerun()
+
+                                active_filter = st.session_state.quiz_filter
+                                if active_filter == "Correct":
+                                    visible = [(i, output[i]) for i in correct_indices]
+                                elif active_filter == "Incorrect":
+                                    visible = [(i, output[i]) for i in incorrect_indices]
+                                elif active_filter == "Unanswered":
+                                    visible = [(i, output[i]) for i in unanswered_indices]
+                                else:
+                                    visible = list(enumerate(output))
+
+                                if not visible:
+                                    st.info(f"No questions in the **{active_filter}** category.")
+                                else:
+                                    for pos, (q_idx, question) in enumerate(visible):
+                                        user_ans = quiz_answers.get(q_idx)
+                                        correct_ans = question.get("correct")
+                                        unanswered_tag = (
+                                            '<span class="cq-unanswered-tag">Not answered</span>'
+                                            if user_ans is None
+                                            else ""
+                                        )
+                                        first_cls = " cq-quiz-question-first" if pos == 0 else ""
+                                        render_html(
+                                            f'<div class="cq-quiz-question{first_cls}">'
+                                            f'{q_idx + 1}. {html.escape(question.get("question", ""))}{unanswered_tag}'
+                                            f'</div>'
+                                        )
+                                        options = question.get("options", {})
+                                        for letter in ("A", "B", "C", "D"):
+                                            if letter not in options:
+                                                continue
+                                            opt_text = html.escape(options[letter])
+                                            if letter == correct_ans:
+                                                note = (
+                                                    "✓ Correct answer (Your answer)"
+                                                    if user_ans == letter
+                                                    else "✓ Correct answer"
+                                                )
+                                                render_html(
+                                                    f'<div class="cq-res-opt cq-res-correct">'
+                                                    f'<div>{letter}. {opt_text}</div>'
+                                                    f'<div class="cq-res-note">{note}</div></div>'
+                                                )
+                                            elif letter == user_ans and user_ans != correct_ans:
+                                                render_html(
+                                                    f'<div class="cq-res-opt cq-res-wrong">'
+                                                    f'<div>{letter}. {opt_text}</div>'
+                                                    f'<div class="cq-res-note">✕ Your answer</div></div>'
+                                                )
+                                            else:
+                                                render_html(f'<div class="cq-res-opt">{letter}. {opt_text}</div>')
 
     # -----------------------------------------------------
     # SETTINGS — ORGANIZED SETTINGS PANELS
