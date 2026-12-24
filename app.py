@@ -1023,7 +1023,74 @@ div[class*="st-key-media_tab_idle_"] .stButton > button:hover span {{ color:#e2e
 .st-key-media_tab_idle_youtube .stButton > button::before {{ background-image:url("{_YOUTUBE_ICON_IDLE}") !important; }}
 """
 
-st.markdown(f"<style>{APP_CSS}{PREMIUM_CSS}{REDESIGN_CSS}{DARK_THEME_CSS}{FINAL_POLISH_CSS}{QUIZ_INLINE_CSS}{MEDIA_TABS_CSS}</style>", unsafe_allow_html=True)
+AUTH_THREE_CARDS_CSS = """
+.st-key-auth_card_guest,
+.st-key-auth_card_signin,
+.st-key-auth_card_signup {
+  height:100% !important; min-height:365px !important; padding:28px 26px 26px !important;
+  border-radius:23px !important; display:flex !important; flex-direction:column !important;
+  background:linear-gradient(145deg,rgba(16,38,63,.92),rgba(9,24,43,.94)) !important;
+  box-shadow:0 16px 40px rgba(0,0,0,.22), inset 0 1px rgba(255,255,255,.04) !important;
+  box-sizing:border-box !important;
+}
+.st-key-auth_card_guest {
+  border:1px solid rgba(64,210,224,.58) !important;
+  box-shadow:0 0 0 1px rgba(64,210,224,.14), 0 16px 44px rgba(0,0,0,.28), inset 0 1px rgba(100,235,245,.08) !important;
+}
+.st-key-auth_card_signin,
+.st-key-auth_card_signup {
+  border:1px solid rgba(131,187,226,.20) !important;
+}
+.auth-choice-card-body {
+  min-height:192px;
+}
+.auth-choice-card-body .auth-choice-symbol {
+  margin-bottom:14px;
+}
+.auth-choice-card-body h2 {
+  color:#f4f8ff !important; font:800 22px/1.22 'Manrope',sans-serif !important; margin:8px 0 10px !important;
+}
+.auth-choice-card-body p {
+  color:#b3c2d5 !important; font-size:13px !important; line-height:1.65 !important; margin:0 !important;
+}
+.auth-guest-notice {
+  margin-top:12px; display:flex; align-items:flex-start; gap:8px;
+  color:#9fb3ca; font-size:12px; line-height:1.5;
+}
+.auth-guest-notice span.auth-info-icon {
+  color:#79deef; font-size:13px; line-height:1.35; flex:0 0 auto;
+}
+.st-key-auth_guest button,
+.st-key-auth_card_signin .st-key-auth_signin button,
+.st-key-auth_card_signup .st-key-auth_signup button {
+  min-height:50px !important; color:#ffffff !important; font-size:15px !important; font-weight:800 !important;
+  background:linear-gradient(110deg,#2563eb,#0891b2) !important;
+  border:1px solid rgba(125,232,239,.65) !important; border-radius:12px !important;
+  box-shadow:0 10px 26px rgba(27,111,216,.32) !important;
+}
+.st-key-auth_guest button p,
+.st-key-auth_guest button span,
+.st-key-auth_card_signin .st-key-auth_signin button p,
+.st-key-auth_card_signup .st-key-auth_signup button p {
+  color:#ffffff !important;
+}
+@media(max-width:900px) {
+  [data-testid="stHorizontalBlock"]:has(.st-key-auth_card_guest) {
+    flex-direction:column !important;
+  }
+  [data-testid="stHorizontalBlock"]:has(.st-key-auth_card_guest) > [data-testid="stColumn"] {
+    width:100% !important; flex:1 1 100% !important; min-width:100% !important;
+  }
+  .st-key-auth_card_guest,
+  .st-key-auth_card_signin,
+  .st-key-auth_card_signup {
+    min-height:auto !important; margin-bottom:14px !important;
+  }
+  .auth-choice-card-body { min-height:auto !important; margin-bottom:14px !important; }
+}
+"""
+
+st.markdown(f"<style>{APP_CSS}{PREMIUM_CSS}{REDESIGN_CSS}{DARK_THEME_CSS}{FINAL_POLISH_CSS}{QUIZ_INLINE_CSS}{MEDIA_TABS_CSS}{AUTH_THREE_CARDS_CSS}</style>", unsafe_allow_html=True)
 
 
 # =========================================================
@@ -1138,19 +1205,15 @@ if st.session_state.page == "landing":
             render_html(f'<div class="launch-feature"><div class="launch-feature-top"><span>{number}</span><b>{symbol}</b></div><h3>{title}</h3><p>{description}</p></div>')
 
     st.write("")
-    demo_col, action_col, note_col = st.columns([1.05, 1, 1.75], gap="large")
-    with demo_col:
-        st.button("Try Demo  ▶", key="landing_try_demo", use_container_width=True, on_click=start_demo)
+    action_col, _, _ = st.columns(3, gap="large")
     with action_col:
         st.button("Get Started  →", key="landing_get_started", use_container_width=True, on_click=go_to, args=("auth_choice",))
-    with note_col:
-        render_html('<div class="launch-footnote">A local-first learning workspace · Your original media stays in your project folder</div>')
 
     show_footer()
 
 
 # =========================================================
-# AUTH CHOICE — TWO CLEAR ENTRY PATHS
+# AUTH CHOICE — THREE CLEAR ENTRY PATHS
 # =========================================================
 
 elif st.session_state.page == "auth_choice":
@@ -1160,16 +1223,49 @@ elif st.session_state.page == "auth_choice":
     <section class="auth-choice-heading">
       <div class="home-kicker">CONTINUE TO CLIPQUEST</div>
       <h1>Your workspace starts here.</h1>
-      <p>Sign in to return to your recordings, or create a local demo account to get started.</p>
+      <p>Choose how you want to use ClipQuest.</p>
     </section>
     """)
-    sign_col, create_col = st.columns(2, gap="large")
+    guest_col, sign_col, create_col = st.columns(3, gap="medium")
+    with guest_col:
+        with st.container(key="auth_card_guest"):
+            render_html(
+                '<div class="auth-choice-card-body">'
+                '<div class="auth-choice-symbol">⚡</div>'
+                '<div class="auth-choice-tag">JUST WANT TO EXPLORE?</div>'
+                '<h2>Explore without an account</h2>'
+                '<p>Try ClipQuest features immediately without signing in or creating an account.</p>'
+                '</div>'
+            )
+            st.button("Continue as Guest  →", key="auth_guest", use_container_width=True, on_click=start_demo)
+            render_html(
+                '<div class="auth-guest-notice">'
+                '<span class="auth-info-icon">ⓘ</span>'
+                "<span>Guest activity is temporary. Your data won't be saved permanently.</span>"
+                '</div>'
+            )
     with sign_col:
-        render_html('<div class="auth-choice-card"><div class="auth-choice-symbol">↗</div><div class="auth-choice-tag">ALREADY HAVE AN ACCOUNT?</div><h2>Welcome back.</h2><p>Continue exploring your saved media, chapters and study material.</p></div>')
-        st.button("Sign In  →", key="auth_signin", use_container_width=True, on_click=go_to, args=("signin",))
+        with st.container(key="auth_card_signin"):
+            render_html(
+                '<div class="auth-choice-card-body">'
+                '<div class="auth-choice-symbol">↗</div>'
+                '<div class="auth-choice-tag">ALREADY HAVE AN ACCOUNT?</div>'
+                '<h2>Welcome back.</h2>'
+                '<p>Continue exploring your saved media, chapters and study material.</p>'
+                '</div>'
+            )
+            st.button("Sign In  →", key="auth_signin", use_container_width=True, on_click=go_to, args=("signin",))
     with create_col:
-        render_html('<div class="auth-choice-card auth-choice-primary"><div class="auth-choice-symbol">✦</div><div class="auth-choice-tag">NEW TO CLIPQUEST?</div><h2>Create your space.</h2><p>Set up your demo profile and start building your searchable media library.</p></div>')
-        st.button("Create an Account  ↗", key="auth_signup", use_container_width=True, on_click=go_to, args=("signup",))
+        with st.container(key="auth_card_signup"):
+            render_html(
+                '<div class="auth-choice-card-body">'
+                '<div class="auth-choice-symbol">✦</div>'
+                '<div class="auth-choice-tag">NEW TO CLIPQUEST?</div>'
+                '<h2>Create your space.</h2>'
+                '<p>Set up your demo profile and start building your searchable media library.</p>'
+                '</div>'
+            )
+            st.button("Create an Account  →", key="auth_signup", use_container_width=True, on_click=go_to, args=("signup",))
     render_html('<div class="auth-choice-note">Your demo account is temporary and stays active only for the current Streamlit session. Google OAuth is not configured in this build.</div>')
     show_footer()
 
@@ -2061,14 +2157,6 @@ elif st.session_state.page == "dashboard":
                                                 )
                                             else:
                                                 render_html(f'<div class="cq-res-opt">{letter}. {opt_text}</div>')
-
-                                        explanation = question.get("explanation") or question.get("answer", "")
-                                        render_html(
-                                            f'<div class="cq-exp-box">'
-                                            f'<div class="cq-exp-title">Explanation</div>'
-                                            f'<div class="cq-exp-body">{html.escape(str(explanation))}</div>'
-                                            f'</div>'
-                                        )
 
     # -----------------------------------------------------
     # SETTINGS — ORGANIZED SETTINGS PANELS
